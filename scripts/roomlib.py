@@ -403,6 +403,47 @@ class MB:
         bmesh.ops.recalc_face_normals(bm, faces=list(bm.faces))
         self._take(bm, mat, Matrix.Identity(4), uv)
 
+    def loft(self, rings, mat, inside, tip0=None, tip1=None, matfn=None, uv=1.0):
+        """One smooth skin over closed rings of points (all rings have the same number of points).
+
+        `tip0` / `tip1` close the first / last ring with a fan to that point. `inside(p)` returns a point inside the
+        shape near p; faces are wound to look away from it. `matfn(i, j)` may pick another material per face
+        (i = ring index of the quad row, -1 / len(rings) - 1 for the two fans; j = column).
+        """
+        n = len(rings[0])
+        loc = [Vector(p) for ring in rings for p in ring]
+        tips = {}
+        for key, tip in (("a", tip0), ("b", tip1)):
+            if tip is not None:
+                tips[key] = len(loc)
+                loc.append(Vector(tip))
+        off = len(self.V)
+        cos = [self.base @ p for p in loc]
+        self.V.extend(tuple(c) for c in cos)
+
+        def add(idx, i, j):
+            centre = sum((loc[k] for k in idx), Vector()) / len(idx)
+            if mgeo.normal([loc[k] for k in idx]).dot(centre - Vector(inside(centre))) < 0:
+                idx = idx[::-1]
+            m = matfn(i, j) if matfn else None
+            self.F.append([off + k for k in idx])
+            self.FM.append(self.mi(m or mat))
+            fc = [cos[k] for k in idx]
+            nrm = mgeo.normal(fc)
+            self.UV.extend(self._proj(c, nrm, uv, False) for c in fc)
+
+        for i in range(len(rings) - 1):
+            for j in range(n):
+                j2 = (j + 1) % n
+                add([i * n + j, i * n + j2, (i + 1) * n + j2, (i + 1) * n + j], i, j)
+        last = len(rings) - 1
+        for j in range(n):
+            j2 = (j + 1) % n
+            if "a" in tips:
+                add([tips["a"], j2, j], -1, j)
+            if "b" in tips:
+                add([tips["b"], last * n + j, last * n + j2], last, j)
+
     def lathe(self, mat, prof, base=(0, 0, 0), rot=(0, 0, 0), segs=32, uv=1.0):
         """Surface of revolution around local Z. prof = [(radius, z), ...]; radius 0 closes the end."""
         bm = bmesh.new()

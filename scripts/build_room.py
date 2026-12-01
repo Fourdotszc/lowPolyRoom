@@ -151,8 +151,8 @@ class M:
     stem = pbr("Stem_Green", "#5c8a3a", rough=0.6)
     terracotta = pbr("Terracotta", "#b5653f", rough=0.8, nrm="plaster_n.png")
     soil = pbr("Soil", "#3a2a2a", rough=1.0)
-    whale = pbr("Plush_Blue", "#8e97dc", rough=0.95, **FUZ)
-    whale_belly = pbr("Plush_Belly", "#dcdcf8", rough=0.95, **FUZ)
+    whale = pbr("Plush_Blue", "#8e97dc", rough=0.95, nstr=0.55, **FUZ)
+    whale_belly = pbr("Plush_Belly", "#dcdcf8", rough=0.95, nstr=0.55, **FUZ)
     cheek = pbr("Plush_Cheek", "#f2a3b8", rough=0.95, **FUZ)
     eye = pbr("Eye_Dark", "#1a1428", rough=0.08, coat=1.0)
     white = pbr("White_Ceramic", "#f6f1f5", rough=0.25, coat=0.5)
@@ -353,23 +353,99 @@ def build_curtains():
 # bed
 # --------------------------------------------------------------------------------------
 def build_plush(mb):
-    """Whale plush lying on its belly, facing local -Y, resting on z=0."""
-    mb.sph(M.whale, 1.0, (0, 0, 0.165), scale=(0.25, 0.33, 0.17))
-    mb.sph(M.whale_belly, 1.0, (0, -0.14, 0.09), scale=(0.20, 0.20, 0.10))
-    # crown of three bumps on the head
-    for (x, y, z, r) in ((-0.06, -0.02, 0.335, 0.036), (0.0, 0.02, 0.345, 0.04), (0.06, -0.02, 0.335, 0.036)):
-        mb.sph(M.whale, r, (x, y, z), sub=2)
-    # tail: stem + three-lobed fluke
-    mb.sph(M.whale, 1.0, (0, 0.32, 0.16), scale=(0.10, 0.13, 0.08), sub=2)
-    for (x, y, z, rz_) in ((-0.085, 0.44, 0.19, 35), (0.0, 0.475, 0.235, 0), (0.085, 0.44, 0.19, -35)):
-        mb.sph(M.whale, 1.0, (x, y, z), scale=(0.058, 0.075, 0.045), rot=(R(20), 0, R(rz_)), sub=2)
+    """Whale plush lying on its belly, facing local -Y, resting on z=0.
+
+    The body is one smooth skin lofted along the spine (blunt round head, tapering to the tail, flattened where it
+    rests on the bed); the pale belly is a colour split on that same surface, not a second shape.
+    """
+    Y0, Y1 = -0.33, 0.33                       # nose ... tail base
+    BW, BH = 0.25, 0.165                       # largest half width / half height
+    SW, SH = 0.044, 0.034                      # the same at the tail base
+    U0 = 0.40                                  # where the body is fattest (0 = nose, 1 = tail base)
+    EXP = 2.0 / 2.4                            # cross-section: slightly boxy, like a stuffed pillow
+
+    def section(u):
+        """-> (y, half width, half height, centre height) of the cross-section at u."""
+        if u < U0:
+            s_ = (U0 - u) / U0
+            k = max(0.0, 1.0 - s_ ** 2.3) ** 0.5
+            w, h = BW * k, BH * k
+            zc = 0.80 * h + 0.012 + 0.085 * s_ ** 3          # the chin lifts off the bed toward the nose
+        else:
+            t = (u - U0) / (1.0 - U0)
+            e = (0.5 + 0.5 * math.cos(math.pi * t)) ** 0.85
+            w, h = SW + (BW - SW) * e, SH + (BH - SH) * e
+            zc = 0.80 * h + 0.012 + 0.075 * t ** 2.2          # the tail curls up
+        return Y0 + (Y1 - Y0) * u, w, h, zc
+
+    def skin(u, a):
+        """Point on the body: a = angle around the spine, 0 = straight down, 90 deg = +x, 180 deg = up."""
+        y, w, h, zc = section(u)
+        cx, cz = math.sin(a), -math.cos(a)
+        x = w * math.copysign(abs(cx) ** EXP, cx)
+        z = h * math.copysign(abs(cz) ** EXP, cz) * (0.80 if cz < 0 else 1.0)     # flattened underneath
+        return Vector((x, y, zc + z))
+
+    def spine(p):
+        u = min(max((p.y - Y0) / (Y1 - Y0), 0.02), 1.0)
+        return Vector((0, min(max(p.y, Y0 + 0.02), Y1), section(u)[3]))
+
+    def normal(u, a):
+        n = (skin(u + 0.004, a) - skin(u - 0.004, a)).cross(skin(u, a + 0.02) - skin(u, a - 0.02)).normalized()
+        return n if n.dot(skin(u, a) - spine(skin(u, a))) > 0 else -n
+
+    def belly(u):
+        """Half angle (from straight down) of the pale belly: high under the face, narrowing to a point at the tail."""
+        pts = ((0.0, 93), (0.25, 87), (0.5, 73), (0.75, 46), (0.9, 16), (1.0, 10))
+        for (u0, v0), (u1, v1) in zip(pts, pts[1:]):
+            if u <= u1:
+                k = (u - u0) / (u1 - u0)
+                return R(v0 + (v1 - v0) * (k * k * (3 - 2 * k)))
+        return R(pts[-1][1])
+
+    NB, NT = 14, 26                            # columns on the belly / on the back
+    us = [U0 * (1 - math.cos(0.20 + (math.pi / 2 - 0.20) * i / 10)) for i in range(11)]
+    us += [U0 + (1 - U0) * i / 12 for i in range(1, 13)]
+    rings = []
+    for u in us:
+        f = belly(u)
+        angs = [-f + 2 * f * j / NB for j in range(NB)] + [f + (2 * math.pi - 2 * f) * j / NT for j in range(NT)]
+        rings.append([skin(u, a) for a in angs])
+    nose = Vector((0, Y0, section(0.0)[3]))
+    tail_y, _, _, tail_z = section(1.0)
+    mb.loft(rings, M.whale, spine, tip0=nose, tip1=(0, tail_y, tail_z),
+            matfn=lambda i, j: M.whale_belly if j < NB and us[max(i, 0)] < 0.86 else None)
+
+    # ---- face: glossy eyes with a highlight, blush, a small pink mouth at the tip of the nose ----
     for s in (-1, 1):
-        mb.sph(M.whale, 1.0, (s * 0.245, 0.0, 0.075), scale=(0.095, 0.07, 0.03), rot=(0, R(s * 22), R(s * 25)), sub=2)
-        mb.sph(M.eye, 0.017, (s * 0.13, -0.277, 0.15), sub=2)
-        mb.sph(M.white, 0.005, (s * 0.125, -0.292, 0.157), sub=1)
-        mb.sph(M.cheek, 1.0, (s * 0.175, -0.222, 0.10), scale=(0.034, 0.014, 0.022), sub=2)
-    mb.tube(M.eye, [(-0.03, -0.332, 0.133), (-0.015, -0.336, 0.126), (0, -0.337, 0.124),
-                    (0.015, -0.336, 0.126), (0.03, -0.332, 0.133)], 0.004, segs=6)
+        u, a = 0.085, s * R(110)
+        p, n = skin(u, a), normal(u, a)
+        with at(mb, M=Matrix.Translation(p - n * 0.004) @ aim(n)):
+            mb.sph(M.eye, 1.0, (0, 0, 0), scale=(0.021, 0.021, 0.013), sub=3)
+        mb.sph(M.white, 0.0055, p + n * 0.0075 + Vector((s * -0.004, -0.002, 0.008)), sub=2)
+        u, a = 0.135, s * R(91)
+        p, n = skin(u, a), normal(u, a)
+        with at(mb, M=Matrix.Translation(p - n * 0.003) @ aim(n)):
+            mb.sph(M.cheek, 1.0, (0, 0, 0), scale=(0.030, 0.024, 0.008), sub=3)
+    mb.sph(M.cheek, 1.0, nose + Vector((0, 0.008, -0.004)), scale=(0.021, 0.011, 0.012), sub=3)
+
+    # ---- three little petals on top of the head ----
+    top = skin(0.36, math.pi)
+    for (dx, dy, dz, ry, sc) in ((-0.040, 0.0, 0.012, -30, 0.9), (0.0, 0.012, 0.022, 0, 1.0), (0.040, 0.0, 0.012, 30, 0.9)):
+        mb.sph(M.whale, 1.0, top + Vector((dx, dy, dz)), scale=(0.030 * sc, 0.024 * sc, 0.036 * sc),
+               rot=(0, R(ry), 0), sub=3)
+
+    # ---- tail: the stem curls up into a three-lobed fluke ----
+    mb.tube(M.whale, [(0, tail_y - 0.03, tail_z - 0.005), (0, tail_y + 0.035, tail_z + 0.02),
+                      (0, tail_y + 0.075, tail_z + 0.065)], 0.036, segs=14)
+    fy, fz = tail_y + 0.085, tail_z + 0.075
+    for (dx, dy, dz, rz_, rx_) in ((-0.078, 0.035, 0.035, 48, 32), (0.0, 0.072, 0.062, 0, 42), (0.078, 0.035, 0.035, -48, 32)):
+        mb.sph(M.whale, 1.0, (dx, fy + dy, fz + dz), scale=(0.067, 0.082, 0.030), rot=(R(rx_), 0, R(rz_)), sub=3)
+
+    # ---- flippers resting on the bed ----
+    for s in (-1, 1):
+        mb.sph(M.whale, 1.0, (s * 0.248, 0.03, 0.05), scale=(0.088, 0.056, 0.026),
+               rot=(0, R(s * 18), R(s * 28)), sub=3)
 
 
 def build_bed():
