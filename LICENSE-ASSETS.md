@@ -8,6 +8,7 @@ Everything that is not code is licensed under **Creative Commons Attribution 4.0
 - `reference/` — reference images (AI-generated)
 - `renders/` — Blender preview renders
 - `web/public/` — the exported model `room.glb` and the sky panoramas
+- `docs/` — screenshots
 
 You may share and adapt these files for any purpose, including commercially, as long as you give appropriate credit
 (for example: "Whale room by Fourdotszc", with a link to this repository) and indicate if changes were made.
