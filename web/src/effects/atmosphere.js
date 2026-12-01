@@ -29,7 +29,7 @@ function resolve(base, over) {
 
 /**
  * Time-of-day / weather scenes (night, dusk, day, fog ... see SCENES in config.js).
- * Every scene is a set of overrides on top of the night look that comes with the glb; switching scenes blends
+ * Every scene is a set of overrides on top of the look that comes with the glb; switching scenes blends
  * all values over SCENE_DURATION seconds:
  *  - the sky panorama cross-fades between the night, day and dusk textures in its shader
  *  - light groups change strength and colour (the "moon through the window" spot doubles as the sun), a hemisphere light joins in
@@ -62,9 +62,10 @@ export function createAtmosphere({ scene, renderer, lights, materials, fog, shar
   // ---- lights ----
   const hemi = new THREE.HemisphereLight(0xffffff, 0xffffff, 0);
   scene.add(hemi);
-  const lit = lights.map((l) => ({ l, night: l.userData.base, group: LIGHTS[l.userData.key].group }));  const groupColor = (g) => (lit.find((e) => e.group === g)?.l.color.clone() ?? C(0xffffff));
+  const lit = lights.map((l) => ({ l, night: l.userData.base, group: LIGHTS[l.userData.key].group }));
+  const groupColor = (g) => (lit.find((e) => e.group === g)?.l.color.clone() ?? C(0xffffff));
 
-  // ---- materials: every property that any scene overrides is captured from the glb as the night value ----
+  // ---- materials: every property that any scene overrides is captured from the glb as its base value ----
   const matBase = {};
   const mats = {};
   for (const preset of Object.values(SCENES)) {
@@ -83,7 +84,7 @@ export function createAtmosphere({ scene, renderer, lights, materials, fog, shar
   const whale = whaleMaterials.map((m) => ({ m, ei: m.emissiveIntensity }));
   const glowing = GLOW_MATERIALS.map((n) => materials.get(n)).filter(Boolean).map((m) => ({ m, ei: m.emissiveIntensity }));
 
-  // ---- the night look = base values ----
+  // ---- base values = the look that ships in the glb; every scene (night included) overrides some of them ----
   const base = {
     sky: { night: 1, day: 0, dusk: 0, intensity: 1.5 },
     lights: {
@@ -100,14 +101,15 @@ export function createAtmosphere({ scene, renderer, lights, materials, fog, shar
     glow: 1.0,                       // bulbs, lamp shades, fairy lights
     whaleGlow: 1.0,
     motes: 0.55,
+    rainOpacity: 0.32,
     bloom: { strength: BLOOM.strength, threshold: BLOOM.threshold },
     grade: { saturation: 1.0, tint: C('#ffffff') },
     materials: matBase,
   };
   const presets = Object.fromEntries(Object.entries(SCENES).map(([name, over]) => [name, resolve(base, over)]));
   const env = {};
-  const current = resolve(base);
   const state = { name: Object.keys(SCENES)[0], from: null, t: 1 };
+  const current = resolve(presets[state.name]);
 
   function apply(v) {
     uSkyW.value.set(v.sky.night, v.sky.day, v.sky.dusk);
@@ -129,6 +131,7 @@ export function createAtmosphere({ scene, renderer, lights, materials, fog, shar
     for (const w of whale) w.m.emissiveIntensity = w.ei * v.whaleGlow;
     shared.glow = v.glow;
     shared.motes = v.motes;
+    shared.rainOpacity = v.rainOpacity;
     shared.bloom = v.bloom;
     shared.grade = v.grade;
     for (const g of glowing) g.m.emissiveIntensity = g.ei * v.glow;

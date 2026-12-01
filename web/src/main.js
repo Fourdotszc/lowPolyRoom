@@ -68,7 +68,7 @@ composer.setSize(window.innerWidth, window.innerHeight);   // the target above s
 const state = { view: 'webcam', scene: 'night', rain: true, bloom: true, fog: true, dof: true, hfov: VIEWS.webcam.hfov, tween: null,
   focus: { ...VIEWS.webcam.dof } };
 // values the current scene (night / dusk / day / fog) hands to the other effects
-const shared = { glow: 1, motes: 0.55, bloom: { strength: BLOOM.strength, threshold: BLOOM.threshold },
+const shared = { glow: 1, motes: 0.55, rainOpacity: 0.32, bloom: { strength: BLOOM.strength, threshold: BLOOM.threshold },
   grade: { saturation: 1, tint: new THREE.Color(1, 1, 1) } };
 const updaters = [];
 const lights = [];
@@ -413,6 +413,7 @@ renderer.setAnimationLoop(() => {
   for (const u of updaters) u(t);
   if (atmosphere) atmosphere.update(dt);
   if (motes) motes.material.uniforms.uStrength.value = shared.motes;
+  if (rain) rain.material.uniforms.uOpacity.value = shared.rainOpacity;
   if (world) updateWalls();
   dof.update(dt, state.focus);
   dof.blurEnabled = state.dof;

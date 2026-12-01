@@ -73,18 +73,37 @@ export const SCENE_DURATION = 3.0;
 export const GLOW_MATERIALS = ['Lamp_Glow', 'Lamp_Inner', 'Candle_Wax', 'Lantern_Glow', 'Lamp_Shade_Glass', 'Far_Light'];
 
 /**
- * Time-of-day / weather scenes. Each one lists only what differs from the night look that ships in the glb
+ * Time-of-day / weather scenes. Each one lists only what differs from the look that ships in the glb
  * (see `base` in effects/atmosphere.js for every value that can be overridden):
  *   sky        weights of the three sky panoramas + brightness
- *   lights     per light group: `mul` (× night intensity) and `color`; `beam` is the low sun through the window (off at night)
+ *   lights     per light group: `mul` (× the intensity in LIGHTS) and `color`; `beam` is the low sun through the window (off at night)
  *   grade      final colour grade: `saturation` (1 = unchanged) and `tint`
  *   hemi       soft sky / ground light,   fog, background, exposure, env (reflection strength)
  *   glow       how much bulbs and fairy lights glow,   whaleGlow,   bloom,   motes (dust in the air)
  *   materials  material properties by material name (colours as hex strings)
- *   rain       whether it rains by default in this scene (the rain button still overrides)
+ *   rain       whether it rains by default in this scene (the rain button still overrides); `rainOpacity` = how visible the streaks are
  */
 export const SCENES = {
-  night: { label: '夜晚', rain: true },
+  // a rainy night: deep blue outside, a dim room, and warm pools of light around the lamps
+  night: {
+    label: '夜晚', rain: true, rainOpacity: 0.5,
+    sky: { intensity: 0.75 },
+    lights: {
+      lamp: { mul: 1.2 },
+      sun: { mul: 0.45, color: '#7fa8ff' }, sunOut: { mul: 0.6, color: '#94b0ff' },
+      fillCool: { mul: 0.4, color: '#4f6fd0' }, fillWarm: { mul: 0.35 },
+    },
+    grade: { saturation: 1.0, tint: '#edf1ff' },
+    fog: { color: '#2c4080', density: 0.026 },
+    background: '#060a1a',
+    bloom: { strength: 0.24, threshold: 1.4 },
+    materials: {
+      Sky_Night: { emissive: '#4270e6' },                                      // pulls the pink panorama toward blue
+      Moon: { emissive: '#8fb0ff', emissiveIntensity: 0.8 },
+      Ridge_Far: { emissive: '#22327a' },
+      Fog_Card: { emissive: '#5f7fd0', emissiveIntensity: 0.5 },
+    },
+  },
 
   dusk: {
     label: '黄昏', rain: false,
@@ -107,7 +126,6 @@ export const SCENES = {
       Lake: { color: '#a65a78' },
       Moon: { emissive: '#ffb878', emissiveIntensity: 2.6, opacity: 1.0 },     // the disc becomes the setting sun
       Fog_Card: { emissive: '#ffae90', emissiveIntensity: 0.9, opacity: 0.85 },
-      Rain: { opacity: 0.1 },
     },
   },
 
@@ -131,33 +149,32 @@ export const SCENES = {
       Lake: { color: '#4f86c0' },
       Moon: { opacity: 0.0 },
       Fog_Card: { emissive: '#d9f0ff', emissiveIntensity: 0.9, opacity: 0.75 },
-      Rain: { opacity: 0.12 },
     },
   },
 
   fog: {
     label: '雾天', rain: false,
+    // a blue-green haze, as if the room stood under water: the window is the light, the room a cool silhouette
     sky: { night: 0, day: 1, dusk: 0, intensity: 0.9 },                       // hidden behind the fog anyway
     lights: {
       lamp: { mul: 0.3 },
-      sun: { mul: 0.9, color: '#e3ecff' }, sunOut: { mul: 0.8, color: '#e9eef8' },
-      fillCool: { mul: 3.4, color: '#dde8ff' }, fillWarm: { mul: 1.8, color: '#e2e9f5' },
+      sun: { mul: 2.0, color: '#9fe6ff' }, sunOut: { mul: 0.8, color: '#bfeaf5' },
+      fillCool: { mul: 2.4, color: '#8fd6e8' }, fillWarm: { mul: 1.0, color: '#8fcbd6' },
     },
-    hemi: { intensity: 1.35, sky: '#e6eeff', ground: '#c3c9d6' },
-    grade: { saturation: 0.52, tint: '#eaf1ff' },                             // cold, washed-out light indoors too
-    fog: { color: '#c9cfe0', density: 0.08 },                                  // only things outside are fogged
-    background: '#c9cfe0',
-    exposure: 0.95,
+    hemi: { intensity: 0.95, sky: '#b0ecf5', ground: '#5f9aa8' },
+    grade: { saturation: 0.86, tint: '#c8f0ee' },                             // the cool cast reaches indoors too
+    fog: { color: '#7fd6fa', density: 0.08 },                                  // only things outside are fogged
+    background: '#7fd6fa',
+    exposure: 1.0,
     glow: 0.4, whaleGlow: 0.3,
-    bloom: { strength: 0.08, threshold: 1.9 },
-    motes: 0.3,
+    bloom: { strength: 0.12, threshold: 1.7 },
+    motes: 0.4,
     materials: {
-      Ridge_Near: { emissive: '#8f98ae', emissiveIntensity: 0.5 },
-      Ridge_Far: { emissive: '#c5cbda', emissiveIntensity: 0.8 },
-      Lake: { color: '#aab2c4' },
+      Ridge_Near: { emissive: '#4f9ab8', emissiveIntensity: 0.5 },
+      Ridge_Far: { emissive: '#7cc4dc', emissiveIntensity: 0.8 },
+      Lake: { color: '#5fa9c6' },
       Moon: { opacity: 0.0 },
-      Fog_Card: { emissive: '#e3e8f2', emissiveIntensity: 0.85, opacity: 1.0 },
-      Rain: { opacity: 0.2 },
+      Fog_Card: { emissive: '#b4ecff', emissiveIntensity: 1.15, opacity: 1.0 },
     },
   },
 };
