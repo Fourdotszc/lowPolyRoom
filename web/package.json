@@ -1,0 +1,16 @@
+{
+  "name": "whale-room-viewer",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "sync": "node -e \"require('fs').copyFileSync('../room.glb','public/room.glb')\""
+  },
+  "dependencies": {
+    "three": "^0.187.0",
+    "vite": "^8.4.0"
+  }
+}
