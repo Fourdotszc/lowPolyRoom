@@ -332,14 +332,33 @@ class MB:
         self._take(bm, mat, M4(center, rot), uv, uvrot, proj)
 
     def cushion(self, mat, w, d, t, center, rot=(0, 0, 0), nx=0, ny=0, tuft=0.0, p=6.0, back=1.0,
-                pinch=0.0, uv=1.0, uvrot=False, res=None):
+                pinch=0.0, uv=1.0, uvrot=False, res=None, corner=0.0):
         """
         Cushion / pillow in local space: width X, depth Y, thickness Z (seam at z = 0).
         nx, ny + tuft > 0 give a quilted (tufted) top; `back` scales the underside thickness;
-        `pinch` pulls the outline in between the corners (classic pillow shape).
+        `pinch` pulls the outline in between the corners (classic pillow shape);
+        `corner` (metres) rounds the corners of the outline.
         """
         nu = res or max(14, nx * 7)
         nv = res or max(14, ny * 7)
+        ha, hb = w / 2, d / 2
+        cr = min(corner, ha, hb)
+
+        def rounded(u, v):
+            """Move a point of the square grid so that the outline becomes a rounded rectangle."""
+            m = max(abs(u), abs(v))
+            if cr <= 0 or m < 1e-9:
+                return u, v
+            dx, dy = abs(u) * ha, abs(v) * hb                     # ray from the centre through this point
+            tb = min(ha / dx if dx > 1e-12 else 1e18, hb / dy if dy > 1e-12 else 1e18)
+            k = 1.0
+            if tb * dx > ha - cr and tb * dy > hb - cr:           # the ray leaves through a corner arc
+                cx, cy = ha - cr, hb - cr
+                dc, dd = dx * cx + dy * cy, dx * dx + dy * dy
+                tr = (dc + math.sqrt(max(0.0, dc * dc - dd * (cx * cx + cy * cy - cr * cr)))) / dd
+                k = tr / tb
+            f = 1 + (k - 1) * m * m
+            return u * f, v * f
         bm = bmesh.new()
         top, bot = {}, {}
         for i in range(nu + 1):
@@ -351,8 +370,9 @@ class MB:
                 if nx and ny and tuft > 0:
                     cell = (abs(math.sin(math.pi * nx * s)) * abs(math.sin(math.pi * ny * q))) ** 0.5
                     tf = 1 - tuft * (1 - cell)
-                x = u * w / 2 * (1 - pinch * (1 - v * v))
-                y = v * d / 2 * (1 - pinch * (1 - u * u))
+                ur, vr = rounded(u, v)
+                x = ur * w / 2 * (1 - pinch * (1 - v * v))
+                y = vr * d / 2 * (1 - pinch * (1 - u * u))
                 edge = i in (0, nu) or j in (0, nv)
                 top[i, j] = bm.verts.new((x, y, t / 2 * env * tf))
                 bot[i, j] = top[i, j] if edge else bm.verts.new((x, y, -t / 2 * env * back))

@@ -1711,6 +1711,15 @@ def build_desk_decor():
 
 
 def build_desk_chair():
+    def rrect(hw, hh, cr, n=7):
+        """Outline of a rounded rectangle (half width, half height, corner radius)."""
+        pts = []
+        for (cx_, cy_, a0) in ((hw - cr, hh - cr, 0), (-hw + cr, hh - cr, 90), (-hw + cr, -hh + cr, 180), (hw - cr, -hh + cr, 270)):
+            for k in range(n):
+                a = R(a0 + k * 90 / (n - 1))
+                pts.append((cx_ + cr * math.cos(a), cy_ + cr * math.sin(a)))
+        return pts
+
     aim_z = facing(CHAIR[0], CHAIR[1], MAT_C[0], MAT_C[1]) + R(24)   # at the keyboard, swivelled a little as if someone just got up
     mb = MB("Desk_Chair_Frame")
     for k in range(5):
@@ -1726,19 +1735,14 @@ def build_desk_chair():
                        (0.022, 0.30), (0.022, 0.44), (0, 0.44)], segs=20)
     mb.box(M.metal_dark, (0.22, 0.26, 0.035), (0, 0.02, 0.447), bevel=0.01)
     mb.tube(M.metal_dark, [(0.11, -0.06, 0.447), (0.19, -0.06, 0.44)], 0.007, segs=8)
-    mb.box(M.black, (0.50, 0.50, 0.03), (0, 0, 0.475), bevel=0.014, seg=3)
+    mb.prism(M.black, rrect(0.25, 0.25, 0.125), 0.46, 0.49, bevel=0.008)        # seat shell, rounded like the cushion
     mb.tube(M.black, [(0, 0.10, 0.455), (0, 0.27, 0.46), (0, 0.335, 0.52), (0, 0.345, 0.66), (0, 0.325, 0.80)],
             [0.024, 0.024, 0.022, 0.02, 0.018], segs=10)
     # bent-wood rim around the back cushion
     with at(mb, (0, 0.285, 0.945), (R(-10), 0, 0)):
-        hw, hh_, cr = 0.275, 0.375, 0.13
-        rim = []
-        for (cx_, cz_, a0) in ((hw - cr, hh_ - cr, 0), (-hw + cr, hh_ - cr, 90), (-hw + cr, -hh_ + cr, 180), (hw - cr, -hh_ + cr, 270)):
-            for k in range(7):
-                a = R(a0 + k * 15)
-                rim.append((cx_ + cr * math.cos(a), 0, cz_ + cr * math.sin(a)))
-        mb.tube(M.wood_dark, rim, 0.02, segs=10, closed=True)
-        mb.box(M.black, (0.50, 0.03, 0.70), (0, 0.012, 0), bevel=0.014, seg=3)
+        mb.tube(M.wood_dark, [(x, 0, z) for x, z in rrect(0.275, 0.375, 0.15)], 0.02, segs=10, closed=True)
+        with at(mb, rot=(R(90), 0, 0)):                                         # back board: outline in x / z
+            mb.prism(M.black, rrect(0.25, 0.35, 0.125), -0.027, 0.003, bevel=0.008)
     for sx in (-1, 1):
         x = sx * 0.305
         loop = [(x * 0.92, 0.26, 0.74), (x, 0.16, 0.755), (x, 0.0, 0.75), (x, -0.14, 0.735), (x, -0.235, 0.69),
@@ -1748,9 +1752,11 @@ def build_desk_chair():
     mb.done(C.furn, loc=(CHAIR[0], CHAIR[1], 0), rotz=aim_z)
 
     mb = MB("Desk_Chair_Cushions", sharp=80, wn=False)
-    mb.cushion(M.plaid, 0.54, 0.54, 0.20, (0, -0.005, 0.50), nx=3, ny=3, tuft=0.22, p=6.0, back=0.25, uv=0.6, res=42)
-    mb.cushion(M.plaid, 0.50, 0.70, 0.17, (0, 0.25, 0.945), rot=(R(80), 0, 0), nx=3, ny=4, tuft=0.25, p=6.0,
-               back=0.35, uv=0.6, res=42)
+    # plump cushions with generously rounded corners; only lightly tufted
+    mb.cushion(M.plaid, 0.55, 0.55, 0.21, (0, -0.005, 0.50), nx=3, ny=3, tuft=0.13, p=5.0, back=0.25, uv=0.6, res=48,
+               corner=0.15)
+    mb.cushion(M.plaid, 0.50, 0.70, 0.17, (0, 0.25, 0.945), rot=(R(80), 0, 0), nx=3, ny=4, tuft=0.20, p=6.0,
+               back=0.35, uv=0.6, res=48, corner=0.125)
     mb.done(C.furn, loc=(CHAIR[0], CHAIR[1], 0), rotz=aim_z)
 
     mb = MB("Rug_Whale")
