@@ -122,6 +122,12 @@ TEXTURES = {
                 "fading to a pale peach-pink haze along the very bottom edge (the horizon); a few soft, fluffy pastel "
                 "cumulus clouds, mostly in the lower half. NO sun disc, NO moon, NO birds, NO trees, NO ground, no "
                 "text. Smooth painterly anime style that fills the whole image."),
+    "sky_dusk": ("1536x1024", "skyh", ART,
+                 "A dreamy DUSK / sunset sky backdrop for a game scene, wide panorama: deep violet-blue at the top fading "
+                 "through magenta and rose to a glowing orange-gold band along the very bottom edge (the horizon); a few "
+                 "long, thin clouds lit pink and orange from below, and two or three faint early stars near the top. "
+                 "NO sun disc, NO moon, NO birds, NO trees, NO ground, no text. Smooth painterly anime style that fills "
+                 "the whole image."),
     "moon_pink": ("1024x1024", "raw", ART,
                   "A huge full moon, soft pink-lilac (from #f0b6f7 to #c58af0) with gentle painterly craters and a "
                   "slightly brighter rim, perfectly centred and filling the image so that the round disc touches all "

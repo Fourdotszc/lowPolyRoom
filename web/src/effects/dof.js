@@ -9,7 +9,8 @@ import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
  * 2. Gather blur at HALF resolution: every pixel looks at a disc of neighbours (golden-angle spiral). A neighbour
  *    contributes when its own circle of confusion is large enough to reach this pixel, so blurry foreground
  *    objects bleed over sharp ones and bright points turn into soft bokeh discs. Alpha stores how blurry the result is.
- * 3. Composite at full resolution: sharp image where things are in focus, the blurred one elsewhere, then vignette.
+ * 3. Composite at full resolution: sharp image where things are in focus, the blurred one elsewhere, then the
+ *    scene's colour grade (saturation, tint) and the vignette.
  *
  * Focus is defined in metres from the camera: everything within `range` of `focus` is sharp, blur then grows
  * to its maximum over `falloff` metres.
@@ -83,11 +84,12 @@ export class DofPass extends Pass {
 
     this.compositeMaterial = new THREE.ShaderMaterial({
       uniforms: { ...shared, tColor: { value: null }, tBlur: { value: this.blurTarget.texture }, uBlurOn: { value: 1 },
-        uTexel: { value: new THREE.Vector2(1, 1) }, uVignette: { value: vignette } },
+        uTexel: { value: new THREE.Vector2(1, 1) }, uVignette: { value: vignette },
+        uSaturation: { value: 1 }, uTint: { value: new THREE.Color(1, 1, 1) } },   // colour grade of the current scene
       vertexShader: VERT,
       fragmentShader: COMMON + /* glsl */ `
         uniform sampler2D tColor; uniform sampler2D tBlur;
-        uniform float uBlurOn, uVignette; uniform vec2 uTexel;
+        uniform float uBlurOn, uVignette, uSaturation; uniform vec2 uTexel; uniform vec3 uTint;
         void main() {
           vec3 col = texture2D(tColor, vUv).rgb;
           if (uBlurOn > 0.5) {
@@ -102,6 +104,7 @@ export class DofPass extends Pass {
             float k = smoothstep(0.02, 0.4, max(coc(dist(vUv)), b.a));
             col = mix(col, b.rgb, k);
           }
+          col = mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, uSaturation) * uTint;
           vec2 q = vUv - 0.5;
           float v = 1.0 - smoothstep(0.32, 0.86, length(q * vec2(1.0, 1.15)));
           col *= mix(1.0, v, uVignette);

@@ -5,13 +5,13 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { B, ROOM, VIEWS, OUTSIDE, LIGHTS, WATT_TO_CD, SWITCHES, FOG_COLOR, FOG_DENSITY, BACKGROUND, DOF, BLOOM, DAY } from './config.js';
+import { B, ROOM, VIEWS, OUTSIDE, LIGHTS, WATT_TO_CD, SWITCHES, FOG_COLOR, FOG_DENSITY, BACKGROUND, DOF, BLOOM, SCENES } from './config.js';
 import { createRain } from './effects/rain.js';
 import { animateWhale } from './effects/whale.js';
 import { animateFish } from './effects/fish.js';
 import { createMotes } from './effects/motes.js';
 import { createAmbient, indexMaterials } from './effects/ambient.js';
-import { createDayNight } from './effects/daynight.js';
+import { createAtmosphere } from './effects/atmosphere.js';
 import { DofPass } from './effects/dof.js';
 
 // ------------------------------------------------------------------------------------------
@@ -65,9 +65,11 @@ composer.addPass(new OutputPass());
 composer.setPixelRatio(renderer.getPixelRatio());
 composer.setSize(window.innerWidth, window.innerHeight);   // the target above starts at 1x1
 
-const state = { view: 'webcam', rain: true, bloom: true, fog: true, dof: true, day: false, hfov: VIEWS.webcam.hfov, tween: null,
+const state = { view: 'webcam', scene: 'night', rain: true, bloom: true, fog: true, dof: true, hfov: VIEWS.webcam.hfov, tween: null,
   focus: { ...VIEWS.webcam.dof } };
-const shared = { glow: 1, day: 0 };              // 1 at night, small by day: scales bulbs and fairy lights
+// values the current scene (night / dusk / day / fog) hands to the other effects
+const shared = { glow: 1, motes: 0.55, bloom: { strength: BLOOM.strength, threshold: BLOOM.threshold },
+  grade: { saturation: 1, tint: new THREE.Color(1, 1, 1) } };
 const updaters = [];
 const lights = [];
 const lamps = [];
@@ -76,7 +78,7 @@ let walls = {};
 let rain = null;
 let motes = null;
 let world = null;
-let dayNight = null;
+let atmosphere = null;
 
 // ------------------------------------------------------------------------------------------
 // camera helpers
@@ -148,6 +150,30 @@ function setupLights(root) {
   });
 }
 
+/**
+ * The low sun at dusk: a parallel light through the window, so that the window bars, the chair and the things on
+ * the sill throw long, crisp shadows across the floor. It is always in the scene (strength 0 outside of dusk):
+ * adding / removing a light would recompile every material.
+ */
+function setupSunBeam() {
+  const cfg = LIGHTS.Sun_Beam;
+  const az = THREE.MathUtils.degToRad(cfg.az), el = THREE.MathUtils.degToRad(cfg.el);
+  const dir = B(Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), -Math.sin(el));   // the way the light travels
+  const sun = new THREE.DirectionalLight(cfg.color, 0);
+  sun.name = 'Sun_Beam';
+  sun.target.position.copy(B(1.6, 2.6, 0.9));
+  sun.position.copy(sun.target.position).addScaledVector(dir, -12);
+  sun.userData = { key: 'Sun_Beam', base: cfg.intensity, on: true, flicker: 0 };
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(cfg.shadow, cfg.shadow);
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.015;
+  Object.assign(sun.shadow.camera, { left: -4.2, right: 4.2, top: 3.4, bottom: -3.4, near: 2, far: 22 });
+  sun.shadow.camera.updateProjectionMatrix();
+  scene.add(sun, sun.target);
+  lights.push(sun);
+}
+
 function setupMeshes(root) {
   const outsideSet = new Set(OUTSIDE);
   root.traverse((o) => {
@@ -159,8 +185,20 @@ function setupMeshes(root) {
     o.castShadow = !isOutside && solid;
     o.receiveShadow = !isOutside && solid;
     if (!solid) dof.hidden.push(o);                 // see-through things do not write depth for the focus blur
-    if (top.name === 'Sky' || top.name === 'Moon') for (const m of mats) m.fog = top.name === 'Sky';
   });
+}
+
+/** Scene fog only affects what is outside the window, so that a foggy day does not fill the room with haze. */
+function setupFogFlags(root) {
+  const outsideSet = new Set(OUTSIDE);
+  for (const wantOutside of [false, true]) {          // outside last: it wins for materials shared with the room
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      const top = topOf(o, root);
+      if (outsideSet.has(top.name) !== wantOutside) return;
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) m.fog = wantOutside && top.name !== 'Moon';
+    });
+  }
 }
 
 /** Web-only material tweaks: three.js has no per-light specular control, so calm the lacquer highlights. */
@@ -223,7 +261,7 @@ function setupSwitches(root) {
   }
 }
 
-/** Bulb brightness = its own glow × switched on/off × time of day. */
+/** Bulb brightness = its own glow × switched on/off × the scene's glow. */
 function refreshLampGlow() {
   for (const lamp of lamps) for (const p of lamp.parts) for (const m of Array.isArray(p.material) ? p.material : [p.material]) {
     if (m.userData.glow) m.emissiveIntensity = m.userData.glow * (lamp.on ? 1 : 0.03) * shared.glow;
@@ -270,12 +308,13 @@ const base = import.meta.env.BASE_URL;
 const gltfPromise = new Promise((resolve, reject) => new GLTFLoader().load(`${base}room.glb`, resolve,
   (e) => { if (e.total) bar.style.width = `${Math.round((e.loaded / e.total) * 100)}%`; }, reject));
 
-Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`)]).then(([gltf, dayMap]) => {
+Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base}sky_dusk.jpg`)]).then(([gltf, dayMap, duskMap]) => {
   world = gltf.scene;
   scene.add(world);
   world.updateMatrixWorld(true);
 
   setupLights(world);
+  setupSunBeam();
   setupMeshes(world);
   const materials = indexMaterials(world);
   tuneMaterials(materials);
@@ -304,6 +343,7 @@ Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`)]).then(([gltf, dayMa
   updaters.push(animateFish(world));
   updaters.push(createAmbient({ materials, lights, shared }));
   setupSwitches(world);
+  setupFogFlags(world);           // after the whale / lamps got their own material copies
   setupClicks();
 
   // the only viewpoint is the physical webcam on the desk: sit just in front of its lens and look at the chair
@@ -319,13 +359,14 @@ Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`)]).then(([gltf, dayMa
   setView('webcam', true);
   updateWalls();
 
-  dayNight = createDayNight({ scene, renderer, world, lights, materials, fog, shared, dayMap,
+  atmosphere = createAtmosphere({ scene, renderer, lights, materials, fog, shared, maps: { day: dayMap, dusk: duskMap },
     whaleMaterials: whaleAnim ? whaleAnim.materials : [], onGlowChange: refreshLampGlow });
-  dayNight.bakeEnvironments(bakeEnvironment);
+  renderer.shadowMap.needsUpdate = true;          // the baked reflections need the shadows too
+  atmosphere.bakeEnvironments(bakeEnvironment);
 
   renderer.shadowMap.needsUpdate = true;
   document.getElementById('loading').classList.add('hidden');
-  window.__room = { scene, camera, rig, renderer, composer, dof, lights, state, setView, dayNight, setPixelRatio };   // handy in the dev console
+  window.__room = { scene, camera, rig, renderer, composer, dof, lights, state, setView, setScene, atmosphere, setPixelRatio };   // handy in the dev console
 }).catch((err) => {
   document.querySelector('#loading > div').textContent = '加载失败：' + (err.message || err);
   console.error(err);
@@ -370,13 +411,16 @@ renderer.setAnimationLoop(() => {
   rig.pitch += (rig.wantPitch - rig.pitch) * follow;
   aimCamera();
   for (const u of updaters) u(t);
-  if (dayNight) dayNight.update(dt);
+  if (atmosphere) atmosphere.update(dt);
+  if (motes) motes.material.uniforms.uStrength.value = shared.motes;
   if (world) updateWalls();
   dof.update(dt, state.focus);
   dof.blurEnabled = state.dof;
   bloom.enabled = state.bloom;
-  bloom.strength = THREE.MathUtils.lerp(BLOOM.strength, DAY.bloomStrength, shared.day);
-  bloom.threshold = THREE.MathUtils.lerp(BLOOM.threshold, DAY.bloomThreshold, shared.day);
+  bloom.strength = shared.bloom.strength;
+  bloom.threshold = shared.bloom.threshold;
+  dof.compositeMaterial.uniforms.uSaturation.value = shared.grade.saturation;
+  dof.compositeMaterial.uniforms.uTint.value.copy(shared.grade.tint);
   renderer.info.reset();
   composer.render();
 
@@ -422,14 +466,20 @@ document.querySelectorAll('#ui [data-toggle]').forEach((b) => b.addEventListener
   const key = b.dataset.toggle;
   state[key] = !state[key];
   b.classList.toggle('on', state[key]);
-  if (key === 'day') {
-    dayNight?.set(state.day);
-    b.textContent = state.day ? '白天' : '夜晚';
-    state.rain = !state.day;                       // clear skies by day; the rain button still overrides
-    toggleButton('rain')?.classList.toggle('on', state.rain);
-  }
   applyOutside();
 }));
+
+/** Switch the time of day / weather. */
+function setScene(name, instant = false) {
+  if (!SCENES[name]) return;
+  state.scene = name;
+  atmosphere?.set(name, instant);
+  document.querySelectorAll('#ui [data-scene]').forEach((b) => b.classList.toggle('on', b.dataset.scene === name));
+  state.rain = !!SCENES[name].rain;                // each scene has its default weather; the rain button still overrides
+  toggleButton('rain')?.classList.toggle('on', state.rain);
+  applyOutside();
+}
+document.querySelectorAll('#ui [data-scene]').forEach((b) => b.addEventListener('click', () => setScene(b.dataset.scene)));
 
 window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
