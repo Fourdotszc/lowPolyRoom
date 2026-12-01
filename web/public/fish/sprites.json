@@ -1,0 +1,46 @@
+{
+  "frameW": 240,
+  "frameH": 252,
+  "cols": 16,
+  "fps": 12,
+  "feet": 0.9841269841269841,
+  "anims": {
+    "idle": {
+      "file": "idle.webp",
+      "frames": 120,
+      "rows": 8,
+      "loop": true
+    },
+    "walk_side": {
+      "file": "walk_side.webp",
+      "frames": 18,
+      "rows": 2,
+      "loop": true,
+      "faces": "left"
+    },
+    "walk_front": {
+      "file": "walk_front.webp",
+      "frames": 24,
+      "rows": 2,
+      "loop": true
+    },
+    "happy": {
+      "file": "happy.webp",
+      "frames": 120,
+      "rows": 8,
+      "loop": false
+    },
+    "shy": {
+      "file": "shy.webp",
+      "frames": 120,
+      "rows": 8,
+      "loop": false
+    },
+    "eat": {
+      "file": "eat.webp",
+      "frames": 61,
+      "rows": 4,
+      "loop": false
+    }
+  }
+}

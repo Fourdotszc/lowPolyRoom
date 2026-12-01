@@ -31,6 +31,7 @@ export class DofPass extends Pass {
     this.scene = scene;
     this.camera = camera;
     this.hidden = [];                       // objects skipped in the depth pre-pass
+    this.cutouts = [];                      // alpha-tested sprites: drawn into the depth pre-pass with userData.depthMaterial
     this.depthTarget = new THREE.WebGLRenderTarget(1, 1, { depthTexture: new THREE.DepthTexture(1, 1), depthBuffer: true });
     this.blurTarget = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
     this.depthMaterial = new THREE.MeshBasicMaterial({ colorWrite: false });
@@ -147,6 +148,18 @@ export class DofPass extends Pass {
       renderer.render(scene, camera);
       scene.overrideMaterial = prev.override;
       this.hidden.forEach((o, i) => { o.visible = prev.vis[i]; });
+      if (this.cutouts.length) {               // the override material has no alpha: cut-out sprites would be rectangles
+        const autoClear = renderer.autoClear;
+        renderer.autoClear = false;
+        for (const o of this.cutouts) {
+          if (!o.visible) continue;
+          const m = o.material;
+          o.material = o.userData.depthMaterial;
+          renderer.render(o, camera);
+          o.material = m;
+        }
+        renderer.autoClear = autoClear;
+      }
 
       this.gatherMaterial.uniforms.tColor.value = readBuffer.texture;
       renderer.setRenderTarget(this.blurTarget);

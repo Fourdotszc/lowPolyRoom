@@ -23,13 +23,18 @@
       #ui .sep { width: 1px; height: 22px; background: rgba(255,255,255,.18); margin: 0 2px; }
       #hint { position: fixed; left: 50%; top: 18px; transform: translateX(-50%); color: rgba(233, 224, 255, .75); font-size: 13px;
               padding: 6px 12px; border-radius: 12px; background: rgba(20, 16, 48, .4); z-index: 4; pointer-events: none; }
+      #fish-bubble { position: fixed; transform: translate(-50%, -100%); padding: 6px 12px; border-radius: 14px; background: rgba(255, 255, 255, .92);
+                     color: #2b2350; font-size: 14px; white-space: nowrap; pointer-events: none; z-index: 3; opacity: 0; transition: opacity .25s; }
+      #fish-bubble.on { opacity: 1; }
+      #fish-bubble::after { content: ''; position: absolute; left: 50%; bottom: -6px; margin-left: -6px; border: 6px solid transparent; border-bottom: 0; border-top-color: rgba(255, 255, 255, .92); }
+      body.throwing canvas { cursor: crosshair; }
       #stats { position: fixed; right: 12px; top: 12px; color: rgba(233, 224, 255, .6); font: 12px/1.4 ui-monospace, Consolas, monospace; z-index: 4; pointer-events: none; text-align: right; }
     </style>
   </head>
   <body>
     <div id="app"></div>
     <div id="loading"><div>正在加载鲸鱼小屋…</div><div id="bar"><div></div></div></div>
-    <div id="hint">桌上摄像头视角 · 移动鼠标环顾四周 · 点击灯可开关</div>
+    <div id="hint">桌上摄像头视角 · 点地板让她走过去 · 点她 · 丢饭团给她吃 · 点击灯可开关</div>
     <div id="stats"></div>
     <div id="ui">
       <button data-scene="night" class="on">夜晚</button>
@@ -42,6 +47,8 @@
       <button data-toggle="dof" class="on">景深</button>
       <button data-toggle="bloom" class="on">辉光</button>
       <button data-toggle="fog" class="on">雾</button>
+      <div class="sep"></div>
+      <button data-fish="throw">🍙 丢饭团</button>
     </div>
     <script type="module" src="/src/main.js"></script>
   </body>

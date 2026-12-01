@@ -13,6 +13,7 @@ import { createMotes } from './effects/motes.js';
 import { createAmbient, indexMaterials } from './effects/ambient.js';
 import { createAtmosphere } from './effects/atmosphere.js';
 import { DofPass } from './effects/dof.js';
+import { createFish } from './fish/fish.js';
 
 // ------------------------------------------------------------------------------------------
 // renderer, scene, camera
@@ -345,6 +346,9 @@ Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base
   setupSwitches(world);
   setupFogFlags(world);           // after the whale / lamps got their own material copies
   setupClicks();
+  createFish({ scene, camera, renderer, world, dof, lights, outsideNames: OUTSIDE, base })
+    .then((fish) => updaters.push(fish.update))
+    .catch((err) => console.error('fish:', err));
 
   // the only viewpoint is the physical webcam on the desk: sit just in front of its lens and look at the chair
   const webcam = byName('Webcam');
