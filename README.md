@@ -60,3 +60,8 @@ web/         Three.js 查看器（src/effects 里每个效果一个文件）
 renders/     Blender 渲染的预览图
 reference/   参考图
 ```
+
+## 许可
+
+- 代码（`scripts/`、`web/src/` 等）：[MIT](LICENSE)
+- 贴图、模型、参考图、渲染图：[CC BY 4.0](LICENSE-ASSETS.md)，使用时请署名并附上本仓库链接
