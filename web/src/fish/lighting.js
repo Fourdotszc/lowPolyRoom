@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { TOON } from '../config.js';
+import { OUTDOOR_LIGHT_DISTANCE } from '../effects/toon.js';
 
 /**
  * How the flat sprite takes part in the room's lighting.
@@ -14,18 +16,147 @@ import * as THREE from 'three';
  *    actually reach her are redrawn, and only when she moved or her frame changed, at most UPDATE_HZ times a second.
  */
 
-const WRAP = 0.5;
+export const WRAP = 0.5;          // light wrap (how much of a lamp beside or behind her still reaches her)
+// With a normal map the normals don't decide WHETHER a lamp reaches her, only how its light spreads over her: each lamp
+// gives her as much light as it gives the flat figure (wrapped, as above), and parts turned towards it get up to
+// 1 + SHAPE x (how far they turn) times that, parts turned away less. Plain N·L would leave her unlit by any lamp behind
+// her (her drawn normals nearly all face the camera): no sun through the window behind her, so no window shadows on her.
+export const SHAPE = 2.5;
+// Rim light, as the light itself makes it: along her outline a real figure's surface turns sideways, so a lamp beside
+// or behind her lights a band there. The pixels near her outline (found from the picture's alpha, so every clip has
+// it) are lit as a surface facing outwards, sideways (z = 0), by every lamp the ordinary way: the lamp's colour and
+// brightness at her, its distance, its cast shadows. Two parts, as on a real surface:
+//  - diffuse: her own colours lit by the lamp (dark hair stays darkish);
+//  - the sheen of light grazing the surface: seen edge-on, any surface reflects (Fresnel), in the lamp's own colour.
+//    It reaches the camera only from lamps beside and behind her (a rough reflection lobe around the half vector), so
+//    a backlight draws a bright line in its colour and light from the front none.
+// How far each pixel is from her outline comes with the normal map (its alpha: a distance field from her picture,
+// scripts/fish_normals.py; clips without a normal map of their own get a flat one for this).
+// Each lamp's band is as wide as its rim is bright against all the light on her: a lamp that dominates from behind a
+// broad, even band, a fill light or a faint one a hairline, and in a dim room every band narrower
+// (width = RIM.width x (1 - e^(-r / ref)), r = rim brightness / (light on her + floor)), with a crisp inner edge.
+// sheen: x that reflection (1 = physical); width: the widest band, as a fraction of her standing height on screen (the
+// same look near and far); ref: the r that gives ~2/3 of that; floor: light (three.js units) added to the sum, so a
+// dim room gives narrower bands; sharp: exponent of the reflection lobe
+// (higher = only lamps further behind her).
+export const RIM = { sheen: 1, width: 0.03, ref: 0.15, floor: 0.5, sharp: 4 };
+const SDF_MAX = 16;   // the normal map's alpha: distance inside her outline / this, in its pixels (fish_normals.py)
+// her two-tone look in toon mode (clips with a normal map): lit where the normal leans towards the key light, measured
+// against a flat sprite: (N - N_flat)·key > edge (soft: half the width of the transition). A flat part of her is right
+// on the edge, parts turned towards the light are lit, parts turned away × `shadow` (a cool tone, as painted anime
+// shadows are). Measured against the flat sprite because the normals of a drawn figure lean only a little from facing
+// the camera: N·key alone would put nearly all of her on one side whenever the light isn't beside her.
+// amount: 0 = off (the soft lighting of the normals, as in PBR mode, looked better), 1 = full two-tone
+export const FISH_TOON = { amount: 0, edge: -0.05, soft: 0.015, shadow: [0.5, 0.45, 0.72] };
 const UPDATE_HZ = 24;
 const REACH = 0.03;            // lights giving her less than this (three.js units, ~ lux) are not worth a shadow redraw
 const SELF_GAP = 0.06;         // in the shadow maps her quad stands this far behind her centre line (away from the light)
 
-export function wrapLighting(material) {
+/**
+ * Returns her lighting knobs (uniforms, set every frame by fish.js and keyLight below):
+ *   uFishWrap     how far the light wraps around her (0 = plain N·L ... 0.5 = light from behind still half)
+ *   uFishShape    how strongly a normal map shades her (SHAPE)
+ *   uFishRim      rim light: (sheen, width in screen pixels, lobe exponent) (RIM)
+ *   uFishRimWidth the widest rim as a fraction of her height on screen (fish.js turns it into uFishRim.y)
+ *   uFishRimRef   rim brightness that gives ~2/3 of the widest band
+ *   uFishToon     the room's toon amount (0 = PBR ... 1 = toon, effects/toon.js); her ambient is lifted like the room's.
+ *   uFishCel      0 = off (default, FISH_TOON.amount) ... 1: two-tone in toon mode, for clips with a normal map
+ *   uFishStep     1 = the clip has a normal map: with uFishCel, in toon mode she is then drawn in two tones (as anime cel shading,
+ *                 or the "binarise the N·L" step of a compositing workflow): her brightness and colour come from the
+ *                 room's lights on a flat figure, so she matches the room, and her normals only decide which pixels
+ *                 are on the lit side of the key light and which are in shadow (x uFishShadow).
+ *   uFishKey      the key light: the lights that reach her, merged into one direction (view space, see keyLight) ...
+ *   uFishKeyAmount ... and how one-sided that light is (0 = from all around alike: no shadow side ... 1 = one lamp)
+ */
+export function wrapLighting(material, { outdoor = { value: 0 } } = {}) {
+  const uniforms = {
+    uFishOutdoor: outdoor,      // how much of the outdoor light reaches the room (the scene's, shared with effects/toon.js)
+    uFishLightSum: { value: 1 },   // all the light on her (keyLight)
+    uFishWrap: { value: WRAP },
+    uFishShape: { value: SHAPE },
+    uFishRim: { value: new THREE.Vector3(RIM.sheen, 3, RIM.sharp) },   // y: width in screen pixels, set by fish.js
+    uFishRimWidth: { value: RIM.width },                                  // ... from this (not a shader uniform)
+    uFishRimRef: { value: RIM.ref },
+    uFishRimFloor: { value: RIM.floor },
+    uFishToon: { value: 0 },
+    uFishStep: { value: 0 },
+    uFishCel: { value: FISH_TOON.amount },
+    uFishToonAmbient: { value: TOON.ambient },
+    uFishKey: { value: new THREE.Vector3(0, 0, 1) },
+    uFishKeyAmount: { value: 0 },
+    uFishEdge: { value: new THREE.Vector2(FISH_TOON.edge, FISH_TOON.soft) },
+    uFishShadow: { value: new THREE.Color(...FISH_TOON.shadow) },
+  };
   material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
     const chunk = THREE.ShaderChunk.lights_physical_pars_fragment.replace(
       'float dotNL = saturate( dot( geometryNormal, directLight.direction ) );',
-      `float dotNL = saturate( ( dot( geometryNormal, directLight.direction ) + ${WRAP.toFixed(2)} ) / ${(1 + WRAP).toFixed(2)} );`,
+      `float fishFlatNL = dot( fishFlat, directLight.direction );
+	float dotNL = saturate( ( fishFlatNL + uFishWrap ) / ( 1.0 + uFishWrap ) )
+		* clamp( 1.0 + uFishShape * ( dot( geometryNormal, directLight.direction ) - fishFlatNL ), 0.0, 2.0 );
+	// rim (RIM): near her outline she is a surface facing outwards, sideways. Its sheen from this lamp (Fresnel = 1
+	// seen edge-on; normalised Blinn-Phong lobe), which also sets how wide this lamp's band is ...
+	vec3 fishEdgeN = vec3( fishEdgeDir, 0.0 );
+	float fishEdgeNL = saturate( dot( fishEdgeN, directLight.direction ) );
+	float fishNH = saturate( dot( fishEdgeN, normalize( directLight.direction + geometryViewDir ) ) );
+	vec3 fishSheen = directLight.color * fishEdgeNL * uFishRim.x * ( uFishRim.z + 2.0 ) / ( 2.0 * PI ) * pow( fishNH, uFishRim.z );
+	float fishR = dot( fishSheen, vec3( 0.2126, 0.7152, 0.0722 ) ) / ( uFishLightSum + uFishRimFloor );
+	float fishW = uFishRim.y * ( 1.0 - exp( - fishR / uFishRimRef ) );
+	float fishIn = 1.0 - smoothstep( fishW - 0.5, fishW + 0.5, fishEdgeDist );
+	// ... and inside the band: at least the sideways surface's diffuse light, plus the sheen
+	dotNL = max( dotNL, fishIn * fishEdgeNL );
+	reflectedLight.directSpecular += fishSheen * fishIn;`,
+    ).replace(
+      // No direct highlights: she is a painted figure. With a normal map (fish.js) her edges face away from the camera
+      // and the light; there the GGX visibility term divides by ~0, which the wrapped (still > 0) light would turn
+      // into huge values, blown up by the bloom into a white glare over the whole picture.
+      'reflectedLight.directSpecular += irradiance * specularBRDF * material.multiScatteringCompensation;',
+      '',
     );
-    shader.fragmentShader = shader.fragmentShader.replace('#include <lights_physical_pars_fragment>', chunk);
+    const swaps = [
+      // the outdoor light (whale and lake, no shadows: it would shine through the wall) reaches her only as much as it
+      // reaches the room, the same tag and amount as effects/toon.js gives every other material
+      ['#include <lights_fragment_begin>', THREE.ShaderChunk.lights_fragment_begin.replace(
+        'getSpotLightInfo( spotLight, geometryPosition, directLight );',
+        `getSpotLightInfo( spotLight, geometryPosition, directLight );
+		if ( spotLight.distance > ${(OUTDOOR_LIGHT_DISTANCE * 0.9).toFixed(1)} ) directLight.color *= uFishOutdoor;`)],
+      ['#include <lights_physical_pars_fragment>', `uniform float uFishWrap, uFishShape, uFishToon, uFishStep, uFishCel, uFishToonAmbient, uFishKeyAmount;
+uniform vec3 uFishRim;
+uniform float uFishRimRef, uFishRimFloor, uFishLightSum, uFishOutdoor;
+vec3 fishFlat;        // the quad's own normal (set in main, read by the light functions)
+float fishEdgeDist;   // screen pixels from here to her outline (large: further than the widest rim) ...
+vec2 fishEdgeDir;     // ... and the way out of her there (view space x / y)
+uniform vec3 uFishKey, uFishShadow;
+uniform vec2 uFishEdge;
+${chunk}`],
+      // two-tone: keep the shape normal for the key light, light her as a flat figure
+      ['#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+	vec3 fishShape = normal;
+	fishFlat = nonPerturbedNormal;
+	{
+		// how far her outline is, from the normal map's alpha (scripts/fish_normals.py: regular-atlas pixels / SDF_MAX),
+		// turned into screen pixels by the map's own texels per screen pixel; the way out is down its slope (2 screen
+		// pixels each side). Screen-space steps, so this holds for the sharp frames and when she is mirrored. Clips
+		// without a map have the flat 1 x 1 one: alpha 1 at a texel the size of the screen, so no rim.
+		vec2 ddx = dFdx( vNormalMapUv ), ddy = dFdy( vNormalMapUv );
+		vec2 texels = vec2( textureSize( normalMap, 0 ) );
+		float perPx = 0.5 * ( length( ddx * texels ) + length( ddy * texels ) );
+		fishEdgeDist = texture2D( normalMap, vNormalMapUv ).a * ${SDF_MAX.toFixed(1)} / max( perPx, 1e-6 );
+		vec2 g = vec2( texture2D( normalMap, vNormalMapUv + 2.0 * ddx ).a - texture2D( normalMap, vNormalMapUv - 2.0 * ddx ).a,
+			texture2D( normalMap, vNormalMapUv + 2.0 * ddy ).a - texture2D( normalMap, vNormalMapUv - 2.0 * ddy ).a );
+		fishEdgeDir = length( g ) > 1e-5 ? - normalize( g ) : vec2( 0.0 );
+	}
+	float fishCel = uFishToon * uFishStep * uFishCel;
+	normal = normalize( mix( normal, nonPerturbedNormal, fishCel ) );`],
+      ['vec3 totalDiffuse = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;', `float fishLit = smoothstep( uFishEdge.x - uFishEdge.y, uFishEdge.x + uFishEdge.y, dot( fishShape - nonPerturbedNormal, uFishKey ) );
+	vec3 fishTone = mix( vec3( 1.0 ), mix( uFishShadow, vec3( 1.0 ), fishLit ), fishCel * uFishKeyAmount );
+	vec3 totalDiffuse = ( reflectedLight.directDiffuse + reflectedLight.indirectDiffuse * mix( 1.0, uFishToonAmbient, uFishToon ) ) * fishTone;`],
+    ];
+    for (const [from, to] of swaps) {
+      if (!shader.fragmentShader.includes(from)) console.warn('fish lighting: shader chunk changed:', from);
+      shader.fragmentShader = shader.fragmentShader.replace(from, to);
+    }
+    if (chunk.includes('directSpecular += irradiance * specularBRDF') || !chunk.includes('fishFlatNL')) console.warn('fish lighting: light chunk changed');
     // Look up the room's shadows on her centre line (her feet's x / z, this vertex's height), not on the quad itself:
     // in the shadow maps she stands turned toward each light, so the camera-facing quad would partly lie behind her own
     // shadow-casting quad and shade itself. The centre line is just in front of that quad (see SELF_GAP).
@@ -34,8 +165,53 @@ export function wrapLighting(material) {
       worldPosition = vec4( modelMatrix[ 3 ].x, worldPosition.y, modelMatrix[ 3 ].z, 1.0 );
       #include <shadowmap_vertex>
       worldPosition = fishWorldPos;`);
+    // Her pixels get alpha 0 (everything else in the room is drawn with alpha 1): the colour grade reads that as the
+    // mask for her own grade (effects/grade.js). Things in front of her overwrite it, so the mask is cut correctly.
+    shader.fragmentShader = shader.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n\tgl_FragColor.a = 0.0;');
   };
   material.customProgramCacheKey = () => 'fish-wrap';
+  return uniforms;
+}
+
+/**
+ * The key light for her two-tone look, and the sum of all the light on her for the rim's width: every light that reaches her chest, weighted by how much light it gives there
+ * (intensity, colour, distance, spot cone), merged into one direction. Its length against the total says how one-sided
+ * the light is. Cast shadows (walls, furniture) are not looked at: a lamp behind a wall still counts.
+ */
+export function keyLight({ lights, camera, uniforms }) {
+  // distance > 900: the outdoor light, kept out of the room (effects/toon.js)
+  const used = lights.filter((l) => (l.isPointLight || l.isSpotLight || l.isDirectionalLight) && !(l.distance > OUTDOOR_LIGHT_DISTANCE * 0.9));
+  const P = new THREE.Vector3(), T = new THREE.Vector3(), d = new THREE.Vector3(), sum = new THREE.Vector3();
+  return function update(x, y, z) {
+    sum.set(0, 0, 0);
+    let total = 0;
+    for (const l of used) {
+      if (!(l.intensity > 0)) continue;
+      l.getWorldPosition(P);
+      let w = l.intensity * (0.2126 * l.color.r + 0.7152 * l.color.g + 0.0722 * l.color.b);
+      if (l.isDirectionalLight) {
+        l.target.getWorldPosition(T);
+        d.subVectors(P, T).normalize();
+      } else {
+        d.set(P.x - x, P.y - y, P.z - z);
+        const dist = d.length();
+        d.divideScalar(dist);
+        w /= Math.max(dist * dist, 0.25);
+        if (l.distance > 0) w *= Math.max(0, 1 - (dist / l.distance) ** 4) ** 2;
+        if (l.isSpotLight) {
+          l.target.getWorldPosition(T);
+          const cosA = -d.dot(T.sub(P).normalize());
+          w *= THREE.MathUtils.smoothstep(cosA, Math.cos(l.angle), Math.cos(l.angle * (1 - l.penumbra)));
+        }
+      }
+      sum.addScaledVector(d, w);
+      total += w;
+    }
+    const len = sum.length();
+    uniforms.uFishKeyAmount.value = total > 0 ? len / total : 0;
+    uniforms.uFishLightSum.value = total;
+    if (len > 0) uniforms.uFishKey.value.copy(sum).divideScalar(len).transformDirection(camera.matrixWorldInverse);
+  };
 }
 
 export function castShadows({ renderer, sprite, lights, charHeight }) {
