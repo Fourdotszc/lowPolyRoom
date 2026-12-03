@@ -51,6 +51,7 @@ POSES = {
     "back_r": OUT / "anchor_new_back_mirror_1344x768.png",
     "sit": OUT / "pose_new_sit_1344x768.png",             # end of new_sit_down (stand -> sit)
     "lie": OUT / "pose_new_lie_1344x768.png",             # end of new_lie_down (sit -> lie)
+    # three-quarter back: end of new_turn_back_to_diag; _r is its mirror image (made once with PIL)
 }
 
 
@@ -66,6 +67,13 @@ JOBS = {
     "turn_back_lr": (4, "back", "back_r", None),
     "turn_to_back": (4, "stand", "back", None),
     "turn_to_front": (4, "back", "stand", None),
+    # walking diagonally away: three-quarter back pose back_diag (facing the far left; mirrored for the right)
+    "turn_back_to_diag": (4, "back", None, "back_diag"),
+    "walk_back_diag": (6, "back_diag", "back_diag", None),
+    "turn_diag_to_back": (4, "back_diag", "back", None),
+    "turn_to_diag": (4, "stand", "back_diag", None),
+    "turn_diag_to_front": (4, "back_diag", "stand", None),
+    "turn_diag_lr": (4, "back_diag", "back_diag_r", None),
     # core pose transitions (stand -> sit and sit -> lie exist: new_sit_down, new_lie_down)
     "stand_up": (5, "sit", "stand", None),
     "get_up": (5, "lie", "stand", None),
@@ -100,6 +108,9 @@ JOBS = {
     "petted": (5, "stand", "stand", None),
     "pinched": (5, "stand", "stand", None),
     "eat": (6, "stand", "stand", None),
+    # seated one-shots (clicks on her head / face while she sits)
+    "sit_petted": (5, "sit", "sit", None),
+    "sit_pinched": (5, "sit", "sit", None),
 }
 
 

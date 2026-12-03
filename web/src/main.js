@@ -359,7 +359,7 @@ Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base
   for (const o of outside) o.traverse((m) => { if (m.isMesh) for (const mat of [].concat(m.material)) outsideMaterials.add(mat); });
   toon = createToon(world, { outsideMaterials, indoors: shared.outdoorIndoors, sunEdge: shared.sunEdge, sunEdgeAmount: shared.sunEdgeAmount });   // ... and after everything else that changes shaders
   setupClicks();
-  createFish({ scene, camera, renderer, world, dof, lights, outsideNames: OUTSIDE, base, outdoorIndoors: shared.outdoorIndoors })
+  createFish({ scene, camera, renderer, world, dof, lights, outsideNames: OUTSIDE, base, outdoorIndoors: shared.outdoorIndoors, rig })
     .then((fish) => updaters.push(fish.update))
     .catch((err) => console.error('fish:', err));
 

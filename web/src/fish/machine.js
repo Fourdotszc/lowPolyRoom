@@ -21,6 +21,7 @@ import * as THREE from 'three';
 export const POSES = {
   stand: { idle: 'new_idle', view: 'front' },
   back: { idle: null, view: 'back' },          // only on the way somewhere: she turns to the front when she stops
+  back_diag: { idle: null, view: 'diag' },     // three-quarter back (away and to the left): walking diagonally away
   sit: { idle: 'new_sit_idle' },
   lie: { idle: 'new_lie_idle' },
   prone: { idle: null },                       // only for the phone: she rolls back onto her side afterwards
@@ -34,7 +35,7 @@ export const POSES = {
 const ANYWHERE = ['floor', 'bed', 'sofa', 'chair'];
 const LYING = ['floor', 'bed'];
 export const ALLOWED = {
-  stand: ['floor'], back: ['floor'], hold_stand: ['floor'],
+  stand: ['floor'], back: ['floor'], back_diag: ['floor'], hold_stand: ['floor'],
   sit: ANYWHERE, hold_sit: ANYWHERE,
   lie: LYING, prone: LYING, sleep: LYING, hold_prone: LYING,
 };
@@ -50,11 +51,32 @@ export const EDGES = [
   ['sit', 'hold_sit', 'new_phone_out_sit'], ['hold_sit', 'sit', 'new_phone_in_sit'],
   ['prone', 'hold_prone', 'new_phone_out_prone'], ['hold_prone', 'prone', 'new_phone_in_prone'],
   ['stand', 'back', 'new_turn_to_back'], ['back', 'stand', 'new_turn_to_front'],
+  ['back', 'back_diag', 'new_turn_back_to_diag'], ['back_diag', 'back', 'new_turn_diag_to_back'],
 ];
 // standing one-shots: stand -> stand
 export const ONE_SHOTS = { hop: 'new_hop', petted: 'new_petted', pinched: 'new_pinched', eat: 'new_eat', pet_cat: 'new_pet_cat' };
-const WALK = { front: 'new_walk', back: 'new_walk_back' };
-const TURN_LR = { front: 'new_turn_lr', back: 'new_turn_back_lr' };
+// seated one-shots: sit -> sit, wherever she sits (floor, bed, sofa, chair)
+export const SIT_SHOTS = { sit_petted: 'new_sit_petted', sit_pinched: 'new_sit_pinched' };
+const WALK = { front: 'new_walk', back: 'new_walk_back', diag: 'new_walk_back_diag' };
+const POSE_OF_VIEW = { front: 'stand', back: 'back', diag: 'back_diag' };
+
+/**
+ * Facing while walking: a view (front / back / diag) and st.mirror. Each turn clip is an edge [from, to, clip, flip]
+ * that works unmirrored and mirrored alike (flip: it ends facing the other way, e.g. turn_lr). turnsTo() searches
+ * them for the shortest chain, so a missing optional clip (a direct front <-> diag turn...) only means a detour
+ * through the back view.
+ */
+const FACING_TURNS = [
+  ['front', 'back', 'new_turn_to_back', false], ['back', 'front', 'new_turn_to_front', false],
+  ['front', 'front', 'new_turn_lr', true], ['back', 'back', 'new_turn_back_lr', true],
+  ['back', 'diag', 'new_turn_back_to_diag', false], ['diag', 'back', 'new_turn_diag_to_back', false],
+  ['front', 'diag', 'new_turn_to_diag', false], ['diag', 'front', 'new_turn_diag_to_front', false],
+  ['diag', 'diag', 'new_turn_diag_lr', true],
+];
+const JUMP_APEX = 0.1;   // metres: how far above the higher end (floor or seat) the top of a jump arc is
+
+/** A jump clip's frames in the air: [takeoff, landing] (sprites.json `air`, measured by scripts/build_sprites.py). */
+export const airFrames = (a) => a.air || [Math.round(a.frames * 0.25), Math.round(a.frames * 0.6)];
 
 /** Shortest chain of clips from (pose, place) to a pose (optionally in a given place), staying in one place. */
 export function plan(from, place, to) {
@@ -86,6 +108,31 @@ export function createMachine(ctx) {
   st.restAfter = rand(6, 14);
   const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3();
   const has = (id) => !!anims[id];
+
+  /** Turn clips from facing `from` ([view, mirror]) to `view` (and `mirror`, or either if null); null if no way. */
+  function turnsTo(view, mirror = null, from = [POSES[st.pose]?.view || 'front', st.mirror]) {
+    const key = ([v, m]) => `${v}:${m}`;
+    const prev = new Map([[key(from), null]]);
+    const queue = [from];
+    let end = null;
+    while (queue.length) {
+      const f = queue.shift();
+      if (f[0] === view && (mirror === null || f[1] === mirror)) { end = f; break; }
+      for (const [a, b, clip, flip] of FACING_TURNS) {
+        const t = [b, flip ? !f[1] : f[1]];
+        if (a !== f[0] || !has(clip) || prev.has(key(t))) continue;
+        prev.set(key(t), { f, clip, flip });
+        queue.push(t);
+      }
+    }
+    if (!end) return null;
+    const items = [];
+    for (let f = end; prev.get(key(f)); f = prev.get(key(f)).f) {
+      const { clip, flip } = prev.get(key(f));
+      items.unshift(clipItem(clip, { to: POSE_OF_VIEW[f[0]], ...(flip ? { flip: true } : {}) }));
+    }
+    return items;
+  }
 
   // --- queue items: { clip, to?, flip?, lift?, onStart?, onEnd? } | { walk: [[x, z]...] } | { call: fn } ----------
   function clipItem(clip, extra = {}) { return { clip, ...extra }; }
@@ -126,7 +173,11 @@ export function createMachine(ctx) {
   function goTo(x, z, then = []) {
     const to = nav.snap(x, z);
     if (!to) return false;
-    replace([...toFloorStanding(), { walk: to }, ...then]);
+    // already on her feet facing some way (front / back / diagonal, e.g. a new destination mid-walk): walk from there,
+    // walkStep() picks the turns; turning to the front first would only make her turn back again
+    const f = future();
+    const onFeet = f.place === 'floor' && POSES[f.pose]?.view;
+    replace([...(onFeet ? [] : toFloorStanding()), { walk: to }, ...then]);
     return true;
   }
 
@@ -138,6 +189,12 @@ export function createMachine(ctx) {
   }
 
   function oneShot(name) {
+    if (SIT_SHOTS[name]) {
+      const toSit = toPose('sit');
+      if (!has(SIT_SHOTS[name]) || !toSit) return false;
+      replace([...toSit, clipItem(SIT_SHOTS[name], { to: 'sit' })]);
+      return true;
+    }
     const clip = ONE_SHOTS[name];
     if (!has(clip)) return false;
     replace([...toFloorStanding(), clipItem(clip, { to: 'stand' })]);
@@ -160,10 +217,7 @@ export function createMachine(ctx) {
     const it = st.cur;
     if (it.call) { it.call(); next(); return; }
     if (it.face) {                                // make sure she faces the front / back before the next clip
-      const view = POSES[st.pose]?.view;
-      if (it.face === 'back' && st.pose === 'stand') st.queue.unshift(clipItem('new_turn_to_back', { to: 'back' }));
-      if (it.face === 'front' && st.pose === 'back') st.queue.unshift(clipItem('new_turn_to_front', { to: 'stand' }));
-      void view;
+      if (POSES[st.pose]?.view) st.queue.unshift(...(turnsTo(it.face, it.mirror ?? null) || []));   // mirror: that way too
       next();
       return;
     }
@@ -171,6 +225,11 @@ export function createMachine(ctx) {
       const path = nav.findPath(st.pos.x, st.pos.y, it.walk[0], it.walk[1]);
       if (!path) { next(); return; }
       it.path = path.map(([x, z]) => new THREE.Vector2(x, z));
+      // exact: end right on this point, not on the centre of its grid cell (where she eats a rice ball)
+      if (it.exact && nav.free(...it.exact)) it.path[it.path.length - 1].set(...it.exact);
+      // pick the walk clip (or the next turn) now, not on the next frame: after a left / right turn st.mirror has just
+      // flipped, and the turn's last frame drawn once more with it would show her facing the old way for a frame
+      walkStep(0);
       return;                                      // update() walks it
     }
     if (!has(it.clip)) { if (it.to) st.pose = it.to; next(); return; }   // missing clip: jump to the pose
@@ -182,7 +241,7 @@ export function createMachine(ctx) {
   function rest() {
     // nothing queued: settle into a pose that has an idle loop
     if (!POSES[st.pose].idle) {
-      st.queue = st.pose === 'back' ? [clipItem('new_turn_to_front', { to: 'stand' })] : toPose('lie') || [];
+      st.queue = POSES[st.pose].view ? turnsTo('front') || [] : toPose('lie') || [];
       if (st.queue.length) { next(); return; }
     }
     if (has(POSES[st.pose].idle)) ctx.setAnim(POSES[st.pose].idle);   // (a missing clip keeps the last picture)
@@ -219,16 +278,41 @@ export function createMachine(ctx) {
     if (st.place === 'floor') st.y = null;
     st.lift = null;
   }
-  /** While a jump clip plays: where she is (between its `air` frames she moves from the start to the end). */
+  /**
+   * While a jump clip plays: where she is (her lowest point). Between its `air` frames she flies like a thrown
+   * ball: across at an even speed, up and down on a parabola that peaks JUMP_APEX above the higher end, so she
+   * leaves the ground fast and drops onto the seat (an eased lift started and ended slowly and read as floating up).
+   * fish.js takes the clip's own rise out of those frames (airLift), so this arc is the jump you see.
+   */
   function liftAt(frame) {
     const L = st.lift, a = anims[L.clip];
-    const [f0, f1] = a.air || [Math.round(a.frames * 0.25), Math.round(a.frames * 0.6)];
-    const s = smooth(Math.min(1, Math.max(0, (frame - f0) / Math.max(1, f1 - f0))));
-    return L.from.map((v, i) => v + (L.to[i] - v) * s);
+    const [f0, f1] = airFrames(a);
+    const f = frame + Math.min(1, st.clock * (a.fps || 12));      // between frames too: a smooth arc at 30 fps
+    const u = Math.min(1, Math.max(0, (f - f0) / Math.max(1, f1 - f0)));
+    const [x0, y0, z0] = L.from, [x1, y1, z1] = L.to, dy = y1 - y0;
+    // y0 + dy*u + k*u*(1-u), with k chosen so the top of the parabola is JUMP_APEX above max(y0, y1)
+    const m = Math.max(0, dy) + JUMP_APEX, b = 2 * m - dy;
+    const k = b + Math.sqrt(Math.max(0, b * b - dy * dy));
+    return [x0 + (x1 - x0) * u, y0 + dy * u + k * u * (1 - u), z0 + (z1 - z0) * u];
   }
 
   // --- walking -------------------------------------------------------------------------------------------------
   function viewOf(pose) { return POSES[pose]?.view; }
+  const diagReady = () => has(WALK.diag) && has('new_turn_back_to_diag') && has('new_turn_diag_to_back');
+  /**
+   * Which view to walk in for a step going `up` the screen (sine of its angle: 1 = straight up), from view `cur`.
+   * The thresholds overlap (hysteresis) so a path that wobbles a little doesn't make her turn to and fro. Without
+   * the diagonal clips: away from the camera above ~27 degrees, back to the front below ~3 (as before).
+   */
+  function facingFor(cur, up) {
+    if (!diagReady()) {
+      if (cur === 'front') return up > 0.45 ? 'back' : 'front';
+      return up < 0.05 ? 'front' : 'back';
+    }
+    if (cur === 'back') return up > 0.85 ? 'back' : up > 0.3 ? 'diag' : 'front';
+    if (cur === 'diag') return up > 0.96 ? 'back' : up > 0.3 ? 'diag' : 'front';
+    return up > 0.92 ? 'back' : up > 0.5 ? 'diag' : 'front';
+  }
   function walkStep(dt) {
     const it = st.cur, next_ = it.path[0];
     const d = next_.clone().sub(st.pos);
@@ -236,18 +320,18 @@ export function createMachine(ctx) {
     tmpA.set(st.pos.x, 0, st.pos.y).project(camera);
     tmpB.set(next_.x, 0, next_.y).project(camera);
     const sx = tmpB.x - tmpA.x, sy = tmpB.y - tmpA.y, sl = Math.hypot(sx, sy) || 1;
-    // which way to face: away from the camera when the step goes up the screen, else towards it
-    let view = viewOf(st.pose) || 'front';
-    if (view === 'front' && sy / sl > 0.45) view = 'back';
-    else if (view === 'back' && sy / sl < 0.05) view = 'front';
-    // the tail trails behind: front walk mirrored when going right, back walk when going left
+    const cur = viewOf(st.pose) || 'front';
+    const view = facingFor(cur, sy / sl);
+    // the tail trails behind: front and diagonal walks mirrored when going right, the back walk when going left.
+    // With the diagonal set the back walk is only for straight up the screen: its side is left as it is.
     let mirror = st.mirror;
-    if (Math.abs(sx) / sl > 0.35) mirror = view === 'front' ? sx > 0 : sx < 0;
-    const turns = [];
-    if (view !== viewOf(st.pose)) turns.push(clipItem(view === 'back' ? 'new_turn_to_back' : 'new_turn_to_front', { to: view === 'back' ? 'back' : 'stand' }));
-    if (mirror !== st.mirror && has(TURN_LR[view])) turns.push(clipItem(TURN_LR[view], { flip: true }));
-    else if (mirror !== st.mirror) st.mirror = mirror;
-    if (turns.length) { st.queue.unshift(...turns, it); next(); return; }
+    if (view === 'diag') mirror = sx > 0;
+    else if (Math.abs(sx) / sl > 0.35 && !(view === 'back' && diagReady())) mirror = view === 'front' ? sx > 0 : sx < 0;
+    if (view !== cur || mirror !== st.mirror) {
+      const turns = turnsTo(view, mirror) ?? turnsTo(view);
+      if (turns?.length) { st.queue.unshift(...turns, it); next(); return; }
+      st.mirror = mirror;                          // no turn clip for it: flip at once
+    }
 
     if (has(WALK[view]) || has(WALK.front)) ctx.setAnim(has(WALK[view]) ? WALK[view] : WALK.front);
     const step = ctx.speed * dt;
@@ -316,11 +400,25 @@ export function createMachine(ctx) {
     if (!f) return;
     st.goingForFood = true;
     const [x, z] = f.landing;
-    goTo(x + 0.28, z + 0.05, [{
+    // The eat clip starts with the rice ball drawn on the floor at her feet: she stands so that it lies exactly on
+    // the thrown one (ctx.eatSpot), facing front and mirrored the way the thrown one is (decided when it was thrown:
+    // the way she was going to walk to it, so she rarely has to turn), and the thrown one goes the moment the clip
+    // starts.
+    let mirror = f.mirror;
+    if (mirror === undefined) {
+      tmpA.set(x, 0, z).project(camera);
+      tmpB.set(st.pos.x, 0, st.pos.y).project(camera);
+      mirror = tmpA.x > tmpB.x;                    // walking right on screen: the front walk is mirrored
+    }
+    const spot = ctx.eatSpot ? ctx.eatSpot(x, z, mirror) : [x + 0.28, z + 0.05];
+    const to = nav.snap(...spot);
+    if (!to) { st.goingForFood = false; return; }
+    replace([...toFloorStanding(), { walk: to, exact: spot }, { face: 'front', mirror }, {
       call: () => {
         st.goingForFood = false;
-        if (!food.take(f)) { seekFood(); return; }
-        st.queue.unshift(clipItem(ONE_SHOTS.eat, { to: 'stand', onEnd: () => { say(pick(['好吃！', '饭团！', '嗯嗯…还有吗'])); } }));
+        if (!food.has(f)) { seekFood(); return; }
+        st.queue.unshift(clipItem(ONE_SHOTS.eat, { to: 'stand', onStart: () => food.take(f),
+          onEnd: () => { say(pick(['好吃！', '饭团！', '嗯嗯…还有吗'])); } }));
       },
     }]);
   }
@@ -329,9 +427,15 @@ export function createMachine(ctx) {
   function clicked(part) {
     if (st.pose === 'sleep') { doPose('lie'); say(pick(['唔…', '嗯…？', '再睡五分钟…'])); return; }
     if (st.pose.startsWith('hold_')) { doPose(st.pose.replace('hold_', '')); say(pick(['嗯？', '在看手机啦', '怎么啦'])); return; }
+    const pat = () => pick(['嘿嘿～', '再摸摸', '舒服～']), pinch = () => pick(['唔唔！', '别捏啦…', '嘿嘿']);
     if (st.pose === 'stand' && !st.cur) {
       oneShot(part === 'head' ? 'petted' : part === 'face' ? 'pinched' : 'hop');
-      say(part === 'head' ? pick(['嘿嘿～', '再摸摸', '舒服～']) : part === 'face' ? pick(['唔唔！', '别捏啦…', '嘿嘿']) : pick(['在呢在呢', '呀！', '干嘛戳我～']));
+      say(part === 'head' ? pat() : part === 'face' ? pinch() : pick(['在呢在呢', '呀！', '干嘛戳我～']));
+      return;
+    }
+    // seated (floor or a seat): the head gets a pat, the face a pinch; while sit_idle plays (a loop, so st.cur is null)
+    if (st.pose === 'sit' && !st.cur && part !== 'body' && oneShot(part === 'head' ? 'sit_petted' : 'sit_pinched')) {
+      say(part === 'head' ? pat() : pinch());
       return;
     }
     say(pick(['嗯？', '在呢', '嘿嘿']));
@@ -346,4 +450,3 @@ export function createMachine(ctx) {
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-const smooth = (t) => t * t * (3 - 2 * t);

@@ -11,7 +11,8 @@ import { OUTDOOR_LIGHT_DISTANCE } from '../effects/toon.js';
  * 2. Real shadows: she is drawn into the shadow maps of the room's own shadow-casting lights, so her shadow has the
  *    same darkness, softness and colour as the window bars' or the chair's, and only exists where that light reaches.
  *    For each light the quad is turned to face the light while its shadow is drawn (a quad facing the camera would be
- *    seen edge-on by a light from the side and cast a thin line).
+ *    seen edge-on by a light from the side and cast a thin line), but only above the bottom of her picture, which is
+ *    laid on the floor: what is drawn there lies on the floor, so its shadow joins it (castShadows).
  *    The room's shadow maps are static (renderer.shadowMap.autoUpdate = false), so only the maps of the lights that
  *    actually reach her are redrawn, and only when she moved or her frame changed, at most UPDATE_HZ times a second.
  */
@@ -51,6 +52,7 @@ export const FISH_TOON = { amount: 0, edge: -0.05, soft: 0.015, shadow: [0.5, 0.
 const UPDATE_HZ = 24;
 const REACH = 0.03;            // lights giving her less than this (three.js units, ~ lux) are not worth a shadow redraw
 const SELF_GAP = 0.06;         // in the shadow maps her quad stands this far behind her centre line (away from the light)
+const SHADOW_TWIST = 0.3;      // in the shadow maps her quad turns from the camera to the light over this height (castShadows)
 
 /**
  * Returns her lighting knobs (uniforms, set every frame by fish.js and keyLight below):
@@ -86,6 +88,11 @@ export function wrapLighting(material, { outdoor = { value: 0 } } = {}) {
     uFishKeyAmount: { value: 0 },
     uFishEdge: { value: new THREE.Vector2(FISH_TOON.edge, FISH_TOON.soft) },
     uFishShadow: { value: new THREE.Color(...FISH_TOON.shadow) },
+    uFishNear: { value: 1 },    // < 1: she is drawn nearer the camera in depth only (fish.js NEAR_PULL)
+    // her shadow (castShadows), set by fish.js every frame: the floor-level point her upright part stands on in the
+    // shadow maps (x, z), and how much of the bottom of her picture lies on the floor there (metres)
+    uFishPivot: { value: new THREE.Vector2() },
+    uFishGround: { value: 0.04 },
   };
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
@@ -162,9 +169,15 @@ ${chunk}`],
     // shadow-casting quad and shade itself. The centre line is just in front of that quad (see SELF_GAP).
     shader.vertexShader = shader.vertexShader.replace('#include <shadowmap_vertex>', `
       vec4 fishWorldPos = worldPosition;
-      worldPosition = vec4( modelMatrix[ 3 ].x, worldPosition.y, modelMatrix[ 3 ].z, 1.0 );
+      worldPosition = vec4( uFishPivot.x, worldPosition.y, uFishPivot.y, 1.0 );
       #include <shadowmap_vertex>
       worldPosition = fishWorldPos;`);
+    // Nearer in depth only: the view-space position times uFishNear projects to the same pixel, just nearer, so furniture
+    // right beside her (a desk corner her flat quad reaches into) no longer cuts into her. One factor for the whole quad,
+    // so her texture is still interpolated as before.
+    shader.vertexShader = shader.vertexShader.replace('#include <project_vertex>',
+      '#include <project_vertex>\n\tgl_Position = projectionMatrix * vec4( mvPosition.xyz * uFishNear, 1.0 );')
+      .replace('void main() {', 'uniform float uFishNear;\nuniform vec2 uFishPivot;\nvoid main() {');
     // Her pixels get alpha 0 (everything else in the room is drawn with alpha 1): the colour grade reads that as the
     // mask for her own grade (effects/grade.js). Things in front of her overwrite it, so the mask is cut correctly.
     shader.fragmentShader = shader.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>\n\tgl_FragColor.a = 0.0;');
@@ -214,22 +227,53 @@ export function keyLight({ lights, camera, uniforms }) {
   };
 }
 
-export function castShadows({ renderer, sprite, lights, charHeight }) {
+export function castShadows({ renderer, sprite, lights, charHeight, uniforms }) {
   const casters = lights.filter((l) => l.castShadow && (l.isSpotLight || l.isDirectionalLight));
   sprite.castShadow = true;
 
-  // while a light draws its shadow map: turn the quad to face that light (around Y only)
-  const P = new THREE.Vector3(), T = new THREE.Vector3(), feet = new THREE.Vector3();
-  const facing = new THREE.Matrix4(), rot = new THREE.Matrix4(), scl = new THREE.Matrix4();
-  sprite.onBeforeShadow = (r, object, camera, shadowCamera) => {
-    sprite.getWorldPosition(feet);
-    shadowCamera.getWorldPosition(P);                       // spot: the lamp; directional: a point up the sun's ray
-    const angle = Math.atan2(P.x - feet.x, P.z - feet.z);
-    facing.makeTranslation(feet.x - Math.sin(angle) * SELF_GAP, feet.y, feet.z - Math.cos(angle) * SELF_GAP)
-      .multiply(rot.makeRotationY(angle))
-      .multiply(scl.makeScale(sprite.scale.x, 1, 1));
-    object.modelViewMatrix.multiplyMatrices(shadowCamera.matrixWorldInverse, facing);
+  // Her shadow caster is her picture, but not standing flat where she is drawn. Two things are changed in each light's
+  // shadow map, in the vertex shader of her shadow material (world space; there cameraPosition is the light's shadow
+  // camera: spot, the lamp; directional, a point up the sun's ray):
+  // 1. The bottom uFishGround metres of the picture lie on the floor. The picture is drawn as seen from the camera,
+  //    looking down: what is drawn just above the bottom edge is mostly what lies on the floor behind it (her seat and
+  //    tail when she sits, her whole body lying down), not something standing in the air. So that strip is laid flat,
+  //    from where she touches the floor back to uFishPivot (as far back as the camera's downward angle makes that
+  //    strip), and those parts' shadows join them where they are drawn. fish.js sets how thick the strip is from her
+  //    height in the frame: thin standing (her feet), thicker sitting, thickest lying.
+  // 2. Above the strip the picture stands up at uFishPivot and turns from facing the camera to facing the light over
+  //    SHADOW_TWIST (around Y only): a light from the side still gets a whole figure, not the thin line a
+  //    camera-facing quad would cast. It also stands SELF_GAP behind that point, away from the light: she looks up the
+  //    room's shadows on the upright line through uFishPivot (see wrapLighting) and must not find her own there.
+  const floor = { value: 0 };                      // the height of what she stands / sits / lies on
+  const depth = new THREE.MeshDepthMaterial();     // three.js gives it her map, alpha test and side every time
+  depth.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { uFishFloor: floor, uFishPivot: uniforms.uFishPivot, uFishGround: uniforms.uFishGround });
+    shader.vertexShader = shader.vertexShader
+      .replace('void main() {', 'uniform float uFishFloor, uFishGround;\nuniform vec2 uFishPivot;\nvoid main() {')
+      .replace('#include <project_vertex>', `
+        vec4 fishW = modelMatrix * vec4( transformed, 1.0 );
+        vec2 fishFeet = modelMatrix[ 3 ].xz;
+        float fishH = fishW.y - uFishFloor;
+        // 1. the bottom strip onto the floor, back to the pivot; everything above moves down and back with it
+        float fishLow = clamp( fishH, 0.0, uFishGround );
+        fishW.y -= fishLow;
+        fishW.xz += ( uFishPivot - fishFeet ) * ( fishLow / max( uFishGround, 1e-4 ) );
+        // 2. above it: turn towards the light around the pivot, and stand back from it
+        vec2 fishToLight = normalize( cameraPosition.xz - uFishPivot + vec2( 1e-5, 0.0 ) );
+        vec2 fishN = normalize( modelMatrix[ 2 ].xz );                 // the picture's normal: towards the camera
+        vec2 fishFace = dot( fishToLight, fishN ) < 0.0 ? -fishToLight : fishToLight;   // the turn of less than 90 degrees
+        float fishR = smoothstep( 0.0, ${SHADOW_TWIST.toFixed(3)}, fishH - uFishGround );
+        float fishA = atan( fishN.x * fishFace.y - fishN.y * fishFace.x, dot( fishN, fishFace ) ) * fishR;
+        vec2 fishO = fishW.xz - uFishPivot;
+        fishO = vec2( cos( fishA ) * fishO.x - sin( fishA ) * fishO.y, sin( fishA ) * fishO.x + cos( fishA ) * fishO.y );
+        fishW.xz = uFishPivot + fishO - fishToLight * ${SELF_GAP.toFixed(3)} * fishR;
+        vec4 mvPosition = viewMatrix * fishW;
+        gl_Position = projectionMatrix * mvPosition;`);
   };
+  depth.customProgramCacheKey = () => 'fish-shadow-ground';
+  sprite.customDepthMaterial = depth;
+
+  const P = new THREE.Vector3(), T = new THREE.Vector3(), feet = new THREE.Vector3();   // scratch (reaches)
 
   function reaches(l, at) {
     if (!(l.intensity > 0)) return false;
@@ -251,6 +295,7 @@ export function castShadows({ renderer, sprite, lights, charHeight }) {
   const restore = [];
 
   function update(dt, pos, frameKey) {
+    floor.value = pos.y;
     // put back the per-light flags changed for the previous frame's render
     for (const l of restore) l.shadow.autoUpdate = true;
     restore.length = 0;

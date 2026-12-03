@@ -19,10 +19,16 @@ import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
  */
 const COMMON = /* glsl */ `
   #include <packing>
-  uniform sampler2D tDepth;
+  uniform sampler2D tDepth, tCutMask;
   uniform float uNear, uFar, uFocus, uRange, uFalloff;
   varying vec2 vUv;
-  float dist(vec2 uv) { return -perspectiveDepthToViewZ(texture2D(tDepth, uv).x, uNear, uFar); }
+  // a cut-out drawn nearer than it is (the character and her rice balls, see fish.js NEAR_PULL) writes by how much into
+  // tCutMask's alpha (its view-space position times that): its real distance comes back by dividing by it
+  float dist(vec2 uv) {
+    float z = -perspectiveDepthToViewZ(texture2D(tDepth, uv).x, uNear, uFar);
+    float k = texture2D(tCutMask, uv).a;
+    return k > 0.004 ? z / k : z;
+  }
   float coc(float z) { return clamp((abs(z - uFocus) - uRange) / uFalloff, 0.0, 1.0); }
 `;
 const VERT = /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
@@ -47,6 +53,9 @@ export class DofPass extends Pass {
       uNear: { value: camera.near }, uFar: { value: camera.far },
       uFocus: { value: 3 }, uRange: { value: 0.8 }, uFalloff: { value: 2.5 },
       uAspect: { value: 1 },
+      // cut-outs with a colour-writing depthMaterial write into the pre-pass's alpha the factor their view-space
+      // position was scaled by to draw them nearer (1: not pulled), so that is undone when their depth is read
+      tCutMask: { value: this.depthTarget.texture },
     };
     this.shared = shared;
 
@@ -177,13 +186,19 @@ export class DofPass extends Pass {
     s.uFalloff.value = this.focus.falloff;
     const outline = this.toon > 0 && this.compositeMaterial.uniforms.uOutline.value > 0;
     if (this.blurEnabled || outline) {            // both need the depth of the scene
-      const prev = { override: scene.overrideMaterial, vis: this.hidden.map((o) => o.visible) };
+      const prev = { override: scene.overrideMaterial, vis: this.hidden.map((o) => o.visible), background: scene.background };
       for (const o of this.hidden) o.visible = false;
       scene.overrideMaterial = this.depthMaterial;
+      scene.background = null;                       // it would fill the colour (tCutMask) with alpha 1 everywhere
       renderer.setRenderTarget(this.depthTarget);
+      renderer.getClearColor(this._clear ||= new THREE.Color());
+      const clearAlpha = renderer.getClearAlpha();
+      renderer.setClearColor(0x000000, 0);           // alpha 0: no cut-out here (tCutMask); render() clears again with it
       renderer.clear();
       renderer.render(scene, camera);
+      renderer.setClearColor(this._clear, clearAlpha);
       scene.overrideMaterial = prev.override;
+      scene.background = prev.background;
       this.hidden.forEach((o, i) => { o.visible = prev.vis[i]; });
       if (this.cutouts.length) {               // the override material has no alpha: cut-out sprites would be rectangles
         const autoClear = renderer.autoClear;

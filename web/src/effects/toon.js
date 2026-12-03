@@ -26,10 +26,22 @@ import { TOON } from '../config.js';
  */
 export const OUTDOOR_LIGHT_DISTANCE = 1000;
 
+/**
+ * The character's contact shadow, part of the room's own lighting (set every frame by fish/fish.js): a soft ellipse
+ * on whatever she stands, sits or lies on (surfaces facing up, at that height). It never adds to a cast shadow (hers or
+ * the room's): each point first measures what part of the lamps' light reaching it the cast shadows already take away
+ * (all lamps together), and the contact shadow only darkens it further down to 1 - strength, if it isn't that dark
+ * already. So inside her real shadow it does nothing, and the two never add up into a double-dark patch.
+ * uContact: x, z of the centre, y the height of the surface, w the strength (0 = off);
+ * uContactAxes: the ellipse's two horizontal axes (x, z), each divided by its radius.
+ */
+export const CONTACT = { uContact: { value: new THREE.Vector4(0, 0, 0, 0) }, uContactAxes: { value: new THREE.Vector4(1, 0, 0, 1) } };
+
 const PARS = /* glsl */ `
   uniform float uToon, uToonLevel, uToonAmbient, uToonFlatten, uToonSpecular, uToonLod, uOutdoorLight, uSunEdgeAmount;
   uniform vec2 uToonEdge;
   uniform vec3 uSunEdge;
+  uniform vec4 uContact, uContactAxes;
   // s: 0 = in shadow ... 1 = in the sun. In between the light is tinted (and a little stronger, so the band reads as colour, not as grey).
   vec3 sunEdgeTint( float s ) {
     float band = min( 4.0 * s * ( 1.0 - s ) * uSunEdgeAmount, 1.0 );
@@ -60,6 +72,7 @@ export function createToon(root, { outsideMaterials = new Set(), indoors = { val
     uToonLod: { value: TOON.textureBlur },
     uSunEdge: sunEdge,
     uSunEdgeAmount: sunEdgeAmount,
+    ...CONTACT,
   };
 
   const lightsPars = swap(THREE.ShaderChunk.lights_physical_pars_fragment,
@@ -101,6 +114,29 @@ export function createToon(root, { outsideMaterials = new Set(), indoors = { val
 			sunLit *= 0.25;
 		}
 		directLight.color *= sunLit * sunEdgeTint( sunLit );`, 'sun shadow edge');
+  // the contact shadow (CONTACT): how dark it would make this point (roomContact: the part of the light left) ...
+  lightsBegin = /* glsl */ `
+    float roomContact = 1.0;
+    float contactAll = 0.0, contactLit = 0.0;      // the lamps' light here without and with their cast shadows
+    if ( uContact.w > 0.0 ) {
+      mat3 contactRot = transpose( mat3( viewMatrix ) );                 // view space -> world (the camera's own, so
+      vec3 contactPos = contactRot * ( - vViewPosition - viewMatrix[ 3 ].xyz );   // any camera, e.g. a reflection bake)
+      vec2 contactD = contactPos.xz - uContact.xz;
+      float contactR = length( vec2( dot( contactD, uContactAxes.xy ), dot( contactD, uContactAxes.zw ) ) );
+      float contactOn = ( 1.0 - smoothstep( 0.03, 0.10, abs( contactPos.y - uContact.y ) ) )   // the surface she is on ...
+        * smoothstep( 0.4, 0.8, ( contactRot * normal ).y );                                    // ... facing up
+      roomContact = 1.0 - uContact.w * contactOn * exp( - 2.5 * contactR * contactR );
+    }
+  ` + lightsBegin;
+  // ... measured per lamp: its light before its shadow (right after its own falloff) and as it is used
+  const lum = 'dot( directLight.color, vec3( 0.2126, 0.7152, 0.0722 ) ) * saturate( dot( geometryNormal, directLight.direction ) )';
+  lightsBegin = lightsBegin.replace(/(get(?:Point|Spot|Directional)LightInfo\( [^;]*\);)/g, `$1\n\t\tif ( roomContact < 1.0 ) contactAll += ${lum};`);
+  const reDirect = 'RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );';
+  if (!lightsBegin.includes(reDirect)) console.warn('toon: contact shadow not patched (light loop changed)');
+  lightsBegin = lightsBegin.split(reDirect).join(`if ( roomContact < 1.0 ) contactLit += ${lum};\n\t\t${reDirect}`);
+  // all the light here is then scaled so that it is at most roomContact of what it would be without any cast shadow
+  // (the ambient light counts as unshadowed): min( 1, roomContact / lit part ), never darker than the shadow already is
+  const CONTACT_SCALE = /* glsl */ `( roomContact < 1.0 ? min( 1.0, roomContact / max( contactAll > 1e-5 ? contactLit / contactAll : 1.0, 1e-3 ) ) : 1.0 )`;
   const full = { value: 1 };
 
   function patch(shader, keepSpecular, soft, outside) {
@@ -112,7 +148,7 @@ export function createToon(root, { outsideMaterials = new Set(), indoors = { val
     f = swap(f, '#include <normal_fragment_maps>', /* glsl */ `#include <normal_fragment_maps>
       normal = normalize( mix( normal, nonPerturbedNormal, uToon * uToonFlatten ) );`, 'normal');
     f = swap(f, 'vec3 totalDiffuse = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;',
-      'vec3 totalDiffuse = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse * mix( 1.0, uToonAmbient, uToon );', 'ambient');
+      `vec3 totalDiffuse = ( reflectedLight.directDiffuse + reflectedLight.indirectDiffuse * mix( 1.0, uToonAmbient, uToon ) ) * ${CONTACT_SCALE};`, 'ambient');
     if (!keepSpecular) {
       f = swap(f, 'vec3 totalSpecular = reflectedLight.directSpecular + reflectedLight.indirectSpecular;',
         'vec3 totalSpecular = ( reflectedLight.directSpecular + reflectedLight.indirectSpecular ) * mix( 1.0, uToonSpecular, uToon * ( 1.0 - metalnessFactor ) );', 'specular');

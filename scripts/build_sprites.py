@@ -57,10 +57,10 @@ ANIMS = {
     "new_idle": ("new_idle_mm", "loop", {"src": "renders/fish_h3/keyed", "search": (0.0, 5.2), "min": 4.5, "max": 5.2}),
     # front walk, but her tail sticks out on the right: treated as facing left, so the viewer mirrors it when she
     # walks right and the tail always trails behind her
-    # quick pitter-patter steps: every frame of the 24 fps clip is kept (12 would make them stutter) and played at
-    # 30 fps: H3 stepped at ~2 steps/s, the reference (exampleWalk.mp4) at ~2.5
+    # quick pitter-patter steps: every frame of the 24 fps clip is kept (12 would make them stutter) and played
+    # faster: H3 stepped at ~2 steps/s, the reference (exampleWalk.mp4) at ~2.5
     "new_walk": ("new_walk_mm", "loop", {"src": "renders/fish_h3/keyed", "search": (0.8, 5.2), "min": 0.6, "max": 2.5,
-                                         "faces": "left", "fps": 24, "play": 30}),
+                                         "faces": "left", "fps": 24, "play": 45}),
 }
 
 # The NewSetting character's state-machine set (scripts/fish_batch.py -> scripts/fish_key.py --name new_<job>_mm
@@ -68,7 +68,9 @@ ANIMS = {
 # clip is a transition or a one-shot and is trimmed to its motion (`trim`): the clips hold the end pose for seconds,
 # which in the room would only be her freezing. Jumps get their airborne frames measured (`air`).
 _NEW_LOOPS = {
-    "walk_back": {"search": (0.8, 5.2), "min": 0.6, "max": 2.5, "fps": 24, "play": 30},
+    "walk_back": {"search": (0.6, 2.1), "min": 1.1, "max": 1.4, "fps": 24, "play": 36},   # v2 gait, ~1.6 steps/s from H3: the stride where both soles show clearly
+    # three-quarter back walk (away and to the left, mirrored for the right): same gait and pace as walk_back
+    "walk_back_diag": {"search": (0.8, 5.2), "min": 1.3, "max": 1.9, "fps": 24, "play": 43},   # v2 (arms still): a stride ~1.45 s from H3
     "sit_idle": {"search": (0.0, 5.2), "min": 4.5, "max": 5.2},
     "lie_idle": {"search": (0.0, 5.2), "min": 4.5, "max": 5.2},
     "sleep": {"search": (0.0, 6.2), "min": 5.5, "max": 6.2},
@@ -79,7 +81,9 @@ _NEW_LOOPS = {
 _NEW_ONCE = ["sit_down", "lie_down", "turn_lr", "turn_back_lr", "turn_to_back", "turn_to_front", "stand_up", "get_up",
              "lie_down_stand", "sit_up", "fall_asleep", "wake_up", "roll_prone", "roll_side", "phone_out_stand",
              "phone_in_stand", "phone_out_sit", "phone_in_sit", "phone_out_prone", "phone_in_prone", "jump_up_sit",
-             "jump_down", "hop", "pet_cat", "petted", "pinched", "eat"]
+             "jump_down", "hop", "pet_cat", "petted", "pinched", "eat", "sit_petted", "sit_pinched",
+             "turn_back_to_diag", "turn_diag_to_back",
+             "turn_to_diag", "turn_diag_to_front", "turn_diag_lr"]
 for _j, _o in _NEW_LOOPS.items():
     ANIMS[f"new_{_j}"] = (f"new_{_j}_mm", "loop", {"src": "renders/fish_h3/keyed", **_o})
 for _j in _NEW_ONCE:
@@ -102,12 +106,27 @@ HI_RES, HI_SCALE, HI_COLS = 3, 0.9, 8
 HI = set(_NEW_LOOPS) | set(_NEW_ONCE) | {"idle", "walk"}
 # H3 took its time over most transitions (a "one second" turn came out at ~2.5 s, standing up at ~4 s): played faster
 # so walking, turning and changing pose don't drag. The performances (hop, being patted...) keep their own pace.
-_FAST = {**{j: 24 for j in ("turn_lr", "turn_back_lr", "turn_to_back", "turn_to_front")},
+_FAST = {**{j: 24 for j in ("turn_lr", "turn_back_lr", "turn_to_back", "turn_to_front", "turn_back_to_diag",
+                            "turn_diag_to_back", "turn_to_diag", "turn_diag_to_front", "turn_diag_lr")},
          **{j: 18 for j in ("stand_up", "get_up", "lie_down_stand", "sit_up", "wake_up", "roll_prone", "roll_side",
                             "phone_out_stand", "phone_in_stand", "phone_out_sit", "phone_in_sit", "phone_out_prone",
-                            "phone_in_prone", "jump_up_sit", "jump_down", "lie_down", "fall_asleep")}}
+                            "phone_in_prone", "lie_down", "fall_asleep")},
+         # jumps: at 18 fps she hung ~1 s in the air (air frames 11..28) and seemed to float up onto the seat
+         **{j: 30 for j in ("jump_up_sit", "jump_down")}}
 for _j, _play in _FAST.items():
     ANIMS[f"new_{_j}"][2]["play"] = _play
+# turn_back_to_diag: done turning by frame ~22 (after trim), then ~0.5 s of her standing nearly still before the tail
+# settles: that stretch is cut so a 45-degree turn doesn't take as long as turning all the way round
+ANIMS["new_turn_back_to_diag"][2]["skip"] = (23, 35)
+# turn_to_diag: H3's own clip (front -> diagonal back) spun the long way round, past her right side and her back
+# (225 degrees). turn_diag_to_front turns the short way past her left profile, so played backwards it is the turn we
+# want: front -> left profile -> three-quarter back, starting and ending on the very same pose frames.
+# Both hold the front pose for ~1.3 s around the turn (H3 frames 26..40 at 12 fps: she settles, blinks, smiles): cut,
+# so the reversed one doesn't stand there before it starts turning. The splice (frame 25 <-> 41/42) differs less than
+# one frame of the turn itself does. Indices are after trim (diag_to_front keeps 4..41, the reversed one 42..5).
+ANIMS["new_turn_diag_to_front"][2]["skip"] = (22, 37)
+ANIMS["new_turn_to_diag"] = ("new_turn_diag_to_front_mm", "once", {**ANIMS["new_turn_diag_to_front"][2], "reverse": True,
+                                                                  "skip": (1, 17)})
 for _id, (_f, _m, _o) in ANIMS.items():
     if _id.startswith("new_"):
         _o.update({"pad": NEW_PAD, "box": True})
@@ -241,8 +260,14 @@ def main() -> None:
         if "search" in opt:
             a, b = best_loop(frames, *opt["search"], opt["min"], opt["max"], fps)
             frames = frames[a:b]
+        if opt.get("reverse"):
+            frames = frames[::-1]
         if opt.get("trim"):
             frames = trim(frames)
+        if "skip" in opt:                     # [a, b): a still stretch in the middle of a transition, cut out
+            a, b = opt["skip"]
+            frames = np.concatenate([frames[:a], frames[b:]])
+            print(f"    skip {a}..{b - 1} -> {len(frames)} frames")
         air = air_frames(frames, opt["air"], res) if "air" in opt else None
         n = len(frames)
         rows = (n + COLS - 1) // COLS

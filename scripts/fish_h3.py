@@ -215,8 +215,22 @@ def _hold(pose: str) -> str:
             "the video ends.")
 
 
+# Seen from behind, the front walk's gait (_GAIT: feet only lifting, body frozen) read as stamping on the spot: her
+# hair hides the knees, so a shoe going straight up and down is all there is to see. v2 asks for what makes a walk
+# read from behind: the heel peeling up so the sole shows, the foot reaching forward (higher in the frame, away from
+# the camera) and sliding back under her, and the weight shifting from side to side with the tail swaying along.
+_GAIT_BACK = (
+    "with small, soft, gliding steps, like a little girl strolling away. With every step her rear heel peels up so "
+    "the sole of that shoe turns towards the viewer, the foot swings forward and sets down a little further ahead, "
+    "slightly higher in the frame, then slides back under her as the other foot steps forward, so her feet keep "
+    "rolling heel to toe in a smooth alternating cycle, left, right, left, right, about two steps per second. Her "
+    "hips shift gently from side to side with each step, her whale tail swings softly left and right in rhythm "
+    "with her steps, the ends of her long hair sway a little, and her arms swing slightly at her sides. A relaxed, "
+    "even rhythm with no pauses."
+)
+
 MINIMAL.update({
-    "walk_back": f"walking away from the viewer on the spot, like on a treadmill, {_GAIT}",
+    "walk_back": f"walking away from the viewer on the spot, like on a treadmill, {_GAIT_BACK}",
     "turn_lr": (
         "turning on the spot: she shifts her weight and turns her body from facing slightly to the screen left to "
         "facing slightly to the screen right, her whale tail swinging over to the other side, in one quick, smooth "
@@ -338,6 +352,22 @@ MINIMAL.update({
         "that are not shown; she squirms and pouts a little at first, then gives in, narrows her eyes and smiles at "
         "the viewer, blushing, then her cheeks spring back."
     ),
+    # the same two reactions while seated (sit -> sit), for clicks on her head / face when she sits on the floor or
+    # a seat: only her head, face, hands and tail move, the seated pose (legs out, hands on her lap) stays put
+    # v1 (with "legs stretched out", "blissfully", "leans into the pat", "blush") was refused twice by MiniMax's text
+    # filter (1026 "input text sensitive"): kept to the plain words of the standing clip
+    "sit_petted": (
+        "being gently patted on the top of her head while she sits: she closes her eyes into happy curves and "
+        "smiles, her head dips slightly a few times as if patted by a hand that is not shown, her ahoge and the tip "
+        "of her whale tail wiggle with joy, then she opens her eyes again. She stays sitting in the same pose the "
+        "whole time."
+    ),
+    "sit_pinched": (
+        "having her cheeks pinched while sitting on the floor with her legs stretched out in front of her: her "
+        "cheeks are gently pulled and stretched sideways as if pinched by fingers that are not shown; she squirms "
+        "and pouts a little at first, her hands patting her lap, then gives in, narrows her eyes and smiles at the "
+        "viewer, blushing, then her cheeks spring back. She stays seated the whole time, her legs do not move."
+    ),
     "eat": (
         "eating a rice ball: she bends down, picks up a small rice ball (onigiri) from the floor in front of her, "
         "holds it in both hands, takes a few happy bites, chewing with puffed cheeks, finishes it and stands in her "
@@ -372,6 +402,67 @@ END.update({
     "phone_out_sit": _hold("holding the phone and looking at it"),
     "phone_out_prone": _hold("holding the phone and looking at it"),
 })
+
+# Walking diagonally away (up the screen and to the left; mirrored for the right): a three-quarter back view, the
+# pose `back_diag`. The pure back walk read as sliding sideways whenever her path leaned left or right. The pose is
+# made by the turn from the back view (no last frame), then the walk loops on it and the turn back ends on `back`.
+_DIAG = ("turned three-quarters away from the viewer, facing away and to the left at a 45-degree angle: we see "
+         "her back and a little of her left side, and only the soft edge of her left cheek peeks out past her hair "
+         "at the screen left")
+MINIMAL.update({
+    "turn_back_to_diag": (
+        "turning a little on the spot while facing away from the viewer: in one quick, smooth motion she turns her "
+        f"whole body about 45 degrees towards the screen left, with small steps, until she is {_DIAG}. Her whale "
+        "tail swings round behind her."
+    ),
+    # v1 used _GAIT_BACK ("her arms swing slightly"): seen three-quarters, H3 swung each arm with the leg on its own
+    # side (the near hand forward with the near foot), which looked badly wrong. v2: the arms hang still, as in the
+    # front walk; steps, hips and tail carry the walk.
+    "walk_back_diag": (
+        f"{_DIAG}, walking on the spot in that direction, like on a treadmill, with small, soft, gliding steps, "
+        "like a little girl strolling away. With every step her rear heel peels up so the sole of that shoe turns "
+        "towards the viewer, the foot swings forward and sets down a little further ahead, then slides back under "
+        "her as the other foot steps forward, so her feet keep rolling heel to toe in a smooth alternating cycle, "
+        "left, right, left, right, about two steps per second. Her arms hang still and relaxed at her sides and do "
+        "not swing at all. Her hips shift gently with each step, her whale tail swings softly in rhythm with her "
+        "steps and the ends of her long hair sway a little. A relaxed, even rhythm with no pauses."
+    ),
+    "turn_diag_to_back": (
+        "turning a little on the spot while facing away from the viewer: in one quick, smooth motion she turns her "
+        "whole body about 45 degrees towards the screen right, with small steps, from facing away and to the "
+        "left until her back is straight to the viewer. Her whale tail swings round behind her."
+    ),
+    # direct turns, so walking diagonally away doesn't need a detour through the back view (each one ~1 s instead
+    # of two or three turns): front <-> three-quarter back, and three-quarter back left -> right (mirrored: right ->
+    # left). The front view faces slightly to the screen left, so she turns through her left profile.
+    "turn_to_diag": (
+        "turning around on the spot to walk away: in one quick, smooth motion she turns her whole body towards the "
+        f"screen left with small steps, past her left profile, until she is {_DIAG}. Her whale tail swings round "
+        "behind her."
+    ),
+    "turn_diag_to_front": (
+        "turning around on the spot to face the viewer: in one quick, smooth motion she turns her whole body with "
+        "small steps from facing away and to the left, past her left profile, until she faces the viewer. Her "
+        "whale tail swings round behind her."
+    ),
+    "turn_diag_lr": (
+        "turning on the spot while facing away from the viewer: in one quick, smooth motion she turns her whole "
+        "body with small steps from facing away and to the left, past facing straight away, to facing away and to "
+        "the right. Her whale tail swings over to the other side."
+    ),
+})
+VIEW.update({"turn_back_to_diag": "seen from behind at the start", "walk_back_diag": "seen from behind",
+             "turn_diag_to_back": "seen from behind", "turn_to_diag": "front view at the start",
+             "turn_diag_to_front": "seen from behind at the start", "turn_diag_lr": "seen from behind"})
+STAY.update({a: "She stays on the very spot; she does not move across the screen and stays the same size."
+             for a in ("turn_back_to_diag", "turn_diag_to_back", "turn_to_diag", "turn_diag_to_front",
+                       "turn_diag_lr")})
+STAY["walk_back_diag"] = ("She walks on the spot: she stays in the centre of the frame at the same size and never "
+                          "moves across the screen or away from the camera.")
+END.update({"turn_back_to_diag": "She has finished the turn before the last second and then holds that pose "
+                                  "completely still, only blinking, until the video ends.",
+            **{a: _TO_LAST.format(t="one second")
+               for a in ("turn_diag_to_back", "turn_to_diag", "turn_diag_to_front", "turn_diag_lr")}})
 
 # ---------------------------------------------------------------------------------------------------------------
 # Anchor frame

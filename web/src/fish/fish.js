@@ -3,7 +3,8 @@ import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { buildNavGrid } from './nav.js';
 import { createFood } from './food.js';
 import { wrapLighting, castShadows, keyLight } from './lighting.js';
-import { createMachine, POSES } from './machine.js';
+import { createMachine, POSES, airFrames } from './machine.js';
+import { CONTACT } from '../effects/toon.js';
 
 /**
  * 大肥鱼: a 2D sprite character standing in the 3D room (HD-2D style).
@@ -46,7 +47,13 @@ const SEATS = {
   chair: { seat: [1.64, -2.12], approach: [1.27, -1.75], parts: /^Desk_Chair/, cushion: /^Desk_Chair_Cushions/,
     arms: /^Desk_Chair_Arm_/ },
 };
-const SEAT_FRONT = 0.18;          // up on a seat: how far in front of the seat point her bottom edge goes (see update)
+// standing / walking, she is drawn as if this much nearer the camera (depth only, lighting.js uFishNear): her flat quad
+// is as wide as her hair, so beside a desk or a shelf it reaches into it and their corners would cut into her
+const NEAR_PULL = 0.4;
+const BALL_NEAR = 1.5, BALL_AHEAD = 0.5;   // a thrown rice ball within BALL_NEAR m of her is drawn this much in front of her
+const SEAT_FRONT = 0.18;
+// how she faces the camera: 0 = parallel to the view, 1 = turned towards the camera's position (see update)
+const FACING = 0.5;          // up on a seat: how far in front of the seat point her bottom edge goes (see update)
 const NORMAL_STRENGTH = 1.5;       // how much the normal maps (scripts/fish_normals.py) bend her lighting; __fish.normals(k)
 const FLAT_NORMAL = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);   // for clips without one
 FLAT_NORMAL.needsUpdate = true;
@@ -64,7 +71,7 @@ const SPOTS = {
   书架前: [4.45, -2.9],
 };
 
-export async function createFish({ scene, camera, renderer, world, dof, lights, outsideNames, base, outdoorIndoors }) {
+export async function createFish({ scene, camera, renderer, world, dof, lights, outsideNames, base, outdoorIndoors, rig }) {
   const meta = await (await fetch(`${base}fish/sprites.json`)).json();
   // ImageBitmaps, decoded once off the main thread: an <img> texture is decoded again on the main thread every time
   // it is uploaded (~60 ms per atlas: a stall each time she starts a clip whose atlas was freed, see evict)
@@ -83,23 +90,44 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
     tex.minFilter = tex.magFilter = THREE.LinearFilter;
     return tex;
   }
-  function showFrame(tex, f) {
+  // Packed atlases (the new character's, scripts/fish_ktx2.py): every frame cut down to its own box, the boxes packed
+  // tightly. rects[f] = [ax, ay, cx, cy, w, h]: the frame's box is at ax, ay in the atlas and at cx, cy in its cell
+  // (cellW x cellH, that atlas's own pixels). The quad is then drawn over just that box (setQuad).
+  function packed(tex, rects, cellW, cellH, down) {
+    tex.userData.pack = { rects, cellW, cellH, down, tw: tex.image.width, th: tex.image.height };
+    tex.generateMipmaps = false;
+    tex.minFilter = tex.magFilter = THREE.LinearFilter;
+    return tex;
+  }
+  // box: a packed clip's frame box as fractions of its cell [x0, y0, x1, y1] (y down), the part the quad covers
+  function showFrame(tex, f, box) {
+    const p = tex.userData.pack;
+    if (p) {
+      const [ax, ay, cx, cy] = p.rects[f], [x0, y0, x1, y1] = box;
+      const bottom = (ay - cy + y1 * p.cellH) / p.th, span = ((y1 - y0) * p.cellH) / p.th;   // rows from the top
+      tex.repeat.set(((x1 - x0) * p.cellW) / p.tw, p.down ? -span : span);
+      tex.offset.set((ax - cx + x0 * p.cellW) / p.tw, p.down ? bottom : 1 - bottom);
+      return;
+    }
     const { u, v, cols, down } = tex.userData.cell, col = f % cols, row = Math.floor(f / cols);
     tex.offset.set(col * u, down ? (row + 1) * v : 1 - (row + 1) * v);
   }
-  async function loadKtx2(file, w, h, cols) {
+  async function loadKtx2(file, w, h, cols, rects) {
     const tex = await ktx2.loadAsync(`${base}fish/${file}`);
+    if (rects) return packed(tex, rects, w, h, true);
     return layout(tex, w / tex.image.width, h / tex.image.height, cols, true);   // padded to 4 px: sizes from the file
   }
-  async function loadNormals(a) {
-    const ntex = new THREE.Texture(await loader.loadAsync(`${base}fish/${a.normal}`));
+  async function loadNormals(a, file = a.pack ? a.pack.normal : a.normal) {
+    const ntex = new THREE.Texture(await loader.loadAsync(`${base}fish/${file}`));
     ntex.flipY = false; ntex.needsUpdate = true;
+    if (a.pack) return packed(ntex, a.pack.lo, a.w, a.h, false);
     return layout(ntex, 1 / (a.cols || meta.cols), 1 / a.rows, a.cols || meta.cols, false);
   }
   await Promise.all(Object.entries(meta.anims).filter(([id]) => MODE.only(id)).map(async ([id, a]) => {
     const cols = a.cols || meta.cols;
+    if (!ktx2) delete a.pack;                     // the packed atlases are KTX2 only: the grid webp then
     let tex;
-    if (a.ktx2 && ktx2) tex = await loadKtx2(a.ktx2, a.w, a.h, cols);
+    if (a.ktx2 && ktx2) tex = await loadKtx2(a.ktx2, a.w, a.h, cols, a.pack?.lo);
     else {
       tex = new THREE.Texture(await loader.loadAsync(`${base}fish/${a.file}`));
       tex.flipY = false;                          // flipped when decoded (imageOrientation): rows as with an <img>
@@ -107,7 +135,9 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
       tex.colorSpace = THREE.SRGBColorSpace;
       layout(tex, 1 / cols, 1 / a.rows, cols, false);
     }
-    anims[id] = { ...a, tex, ntex: null };
+    // packed: each frame's box as fractions of the cell (the quad and every atlas of the clip use it)
+    const boxes = a.pack?.lo.map(([, , cx, cy, w, h]) => [cx / a.w, cy / a.h, (cx + w) / a.w, (cy + h) / a.h]);
+    anims[id] = { ...a, tex, ntex: null, boxes };
   }));
   // a.normal: a normal map in the same layout (scripts/fish_normals.py), so she is lit as a round figure and gets her
   // rim light. ~85 MB for all clips, so she doesn't wait for them: they come in afterwards, a few at a time, and until
@@ -126,14 +156,29 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
   const frameAspect = meta.frameW / meta.frameH;
   const charFrac = meta.charFrac || 0.86;        // the character fills about this much of the frame height
   const H = CHAR_HEIGHT / charFrac, W = H * frameAspect;
-  const geo = new THREE.PlaneGeometry(W, H);
+  const ROWS = 12;                                 // rows of every quad: her shadow twists with height (lighting.js castShadows)
+  const geo = new THREE.PlaneGeometry(W, H, 1, ROWS);
   geo.translate(0, meta.feet * H - H / 2, 0);    // origin = feet
   // animations with a box of their own (the new character's): a quad of that size, placed around the same origin
   for (const a of Object.values(anims)) {
     if (!a.box) continue;
     const [l, t, r, b] = a.box;                   // canvas px around the feet (x right, y down)
-    a.geo = new THREE.PlaneGeometry((r - l) * MPC, (b - t) * MPC);
+    a.geo = new THREE.PlaneGeometry((r - l) * MPC, (b - t) * MPC, 1, ROWS);
     a.geo.translate(((l + r) / 2) * MPC, (-(t + b) / 2) * MPC, 0);
+  }
+  // packed clips: one quad, reshaped every frame to that frame's box (a part of the clip's box above)
+  const packGeo = new THREE.PlaneGeometry(1, 1, 1, ROWS);
+  let quadOf = null;
+  function setQuad(a, f) {
+    if (quadOf === a.boxes[f]) return;
+    quadOf = a.boxes[f];
+    const [l, t, r, b] = a.box, [x0, y0, x1, y1] = quadOf, p = packGeo.attributes.position;
+    const L = (l + x0 * (r - l)) * MPC, R = (l + x1 * (r - l)) * MPC;
+    const T = -(t + y0 * (b - t)) * MPC, B = -(t + y1 * (b - t)) * MPC;
+    for (let i = 0; i <= ROWS; i++) { const y = T + ((B - T) * i) / ROWS; p.setXY(i * 2, L, y); p.setXY(i * 2 + 1, R, y); }   // top row first
+    p.needsUpdate = true;
+    packGeo.computeBoundingSphere();               // for clicks on her and for culling
+    packGeo.computeBoundingBox();
   }
   const mat = new THREE.MeshStandardMaterial({
     // a faint glow of her own only keeps her from going pitch black: the lamps do the rest
@@ -145,10 +190,30 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
   });
   const light = wrapLighting(mat, { outdoor: outdoorIndoors });
   const updateKey = keyLight({ lights, camera, uniforms: light });
-  const sprite = new THREE.Mesh(geo, mat);
+  const geoOf = (a) => (a.boxes ? packGeo : a.geo || geo);
+  const sprite = new THREE.Mesh(geoOf(anims[IDLE]), mat);   // the clip she starts with (setAnim only runs on a change)
   sprite.name = 'Fish_Sprite';
   sprite.receiveShadow = true;                    // she walks into the shadows the room already casts (chair, window bars)
-  sprite.userData.depthMaterial = new THREE.MeshBasicMaterial({ map: anims[IDLE].tex, alphaTest: 0.5, side: THREE.DoubleSide, colorWrite: false });
+  // In the depth pre-pass (effects/dof.js) she is drawn as near as on screen (NEAR_PULL), else the furniture she is drawn
+  // in front of would still be in front of her there: its ink outline would show through her face. The same for her
+  // rice balls (pulled further still). Each writes its pull factor into that pass's alpha, so the blur and the outline
+  // still use its real distance.
+  function pulledDepth(map, near) {
+    const m = new THREE.MeshBasicMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide });
+    m.onBeforeCompile = (shader) => {
+      shader.uniforms.uFishNear = near;
+      shader.vertexShader = shader.vertexShader
+        .replace('void main() {', 'uniform float uFishNear;\nvoid main() {')
+        .replace('#include <project_vertex>', '#include <project_vertex>\n\tgl_Position = projectionMatrix * vec4( mvPosition.xyz * uFishNear, 1.0 );');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('void main() {', 'uniform float uFishNear;\nvoid main() {')
+        .replace('#include <dithering_fragment>', '#include <dithering_fragment>\n\tgl_FragColor.a = uFishNear;');
+    };
+    m.customProgramCacheKey = () => 'fish-depth-near';
+    return m;
+  }
+  const depthMat = pulledDepth(anims[IDLE].tex, light.uFishNear);
+  sprite.userData.depthMaterial = depthMat;
   dof.hidden.push(sprite);                        // the quad would write a rectangle into the focus depth ...
   dof.cutouts.push(sprite);                       // ... so it is drawn there with its alpha cut out instead
 
@@ -156,26 +221,88 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
   root.name = 'Fish';
   root.add(sprite);
 
-  // soft round shadow under her feet
-  const shadow = new THREE.Mesh(new THREE.CircleGeometry(0.26 * SCALE, 32), new THREE.MeshBasicMaterial({
-    map: blobTexture(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2,
-  }));
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.scale.set(1, 0.55, 1);
-  shadow.position.y = 0.004;
-  root.add(shadow);
-  dof.hidden.push(shadow);
+  // a small soft round shadow always under her, besides the lamps' real ones: part of the room's lighting (toon.js
+  // CONTACT), so where a real shadow of hers already falls it doesn't darken twice. An ellipse on what she is on,
+  // wide across the screen, under the middle of her body and wider when she sits or lies (see groundShadow).
+  // BLOB: radius in metres, depth / width, how much wider low down, metres towards the camera (else it would be all
+  // behind her feet), how much of the light it takes away at its middle
+  const BLOB = { radius: 0.2 * SCALE, depth: 0.5, wider: 0.9, front: 0.07, strength: 0.6 };
   scene.add(root);
 
   // she casts real shadows from the room's shadow-casting lights (the lamps, the moon / sun through the window)
-  const shadows = castShadows({ renderer, sprite, lights, charHeight: CHAR_HEIGHT });
+  const shadows = castShadows({ renderer, sprite, lights, charHeight: CHAR_HEIGHT, uniforms: light });
 
   // speech bubble (HTML overlay)
   const bubble = document.createElement('div');
   bubble.id = 'fish-bubble';
   document.body.appendChild(bubble);
 
-  const food = createFood({ scene, camera, nav, dof });
+  // Which way she faces at (x, z), around Y only: halfway (FACING) between two ways
+  // - turned towards the camera's position: the wide webcam lens (106 degrees) stretches her like everything else
+  //   near the edges of the picture, so there she looks fat;
+  // - parallel to the view (the view's own direction, not the mouse's panning, so she doesn't spin when it pans):
+  //   not stretched, but next to the stretched room she looks thin and turned sideways near the edges.
+  function faceAt(x, z) {
+    const toCam = Math.atan2(camera.position.x - x, camera.position.z - z);
+    if (!rig) return toCam;
+    const view = Math.atan2(rig.pos.x - rig.target.x, rig.pos.z - rig.target.z);   // back along the view
+    return view + FACING * Math.atan2(Math.sin(toCam - view), Math.cos(toCam - view));
+  }
+
+  // Thrown rice balls: the one her eat clip starts with (scripts/fish_onigiri.py), lit by the same lighting as she is
+  // (a flat normal, so no rim), its room shadows looked up where it stands. Near her (BALL_NEAR) it is always drawn in
+  // front of her: pulled towards the camera in depth only, BALL_AHEAD further than she is (NEAR_PULL). In the eat clip
+  // the ball lies in front of her feet, and she stands right in its place: at the same depth her legs would cover the
+  // thrown one until the clip starts and the drawn one pops in front.
+  const oni = await fetch(`${base}fish/onigiri.json`).then((r) => r.json()).catch(() => null);
+  const oniMap = oni && (await new THREE.TextureLoader().loadAsync(`${base}fish/onigiri.png`).catch(() => null));
+  if (oniMap) oniMap.colorSpace = THREE.SRGBColorSpace;
+  const ball = {
+    w: (oni?.w ?? 42) * MPC, h: (oni?.h ?? 38) * MPC,
+    make() {
+      const m = new THREE.MeshStandardMaterial({ map: oniMap, emissiveMap: oniMap, emissive: 0xffffff, emissiveIntensity: 0.05,
+        alphaTest: 0.5, side: THREE.DoubleSide, roughness: 1, metalness: 0, normalMap: FLAT_NORMAL, color: oniMap ? 0xffffff : 0xf7f3ea });
+      const u = wrapLighting(m, { outdoor: outdoorIndoors });
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(ball.w, ball.h), m);
+      mesh.receiveShadow = true;
+      mesh.name = 'Rice_Ball';
+      mesh.userData.depthMaterial = pulledDepth(oniMap, u.uFishNear);   // in the focus depth too (food.js adds it)
+      return {
+        mesh,
+        place(f) {
+          const p = f.group.position;
+          u.uFishPivot.value.set(p.x, p.z);
+          const d = p.distanceTo(camera.position) || 1;
+          u.uFishNear.value = Math.hypot(p.x - st.pos.x, p.z - st.pos.y) < BALL_NEAR ? Math.max(0.1, (d - NEAR_PULL - BALL_AHEAD) / d) : 1;
+        },
+      };
+    },
+  };
+  // Where she stands to eat the rice ball at (x, z): the ball of the eat clip's first frame (drawn at her feet, the way
+  // `mirror` says) must cover it on screen. Its bottom middle in her picture, seen from the camera, has to meet the
+  // floor where the thrown one stands; a few rounds of moving her by what is still off settle that.
+  function eatSpot(x, z, mirror) {
+    if (!oni || !anims[oni.clip]) return [x + 0.28, z + 0.05];
+    const y0 = nav.floorAt(x, z);
+    const side = oni.x * MPC * (mirror ? -1 : 1);
+    const up = ((anims[oni.clip].ground?.[0] ?? 0) - oni.y) * MPC;      // the clip's first-frame lift, minus its depth
+    let fx = x - side, fz = z;
+    const c = camera.position;
+    for (let i = 0; i < 6; i++) {
+      const a = faceAt(fx, fz);
+      const dx = fx + Math.cos(a) * side, dz = fz - Math.sin(a) * side, dy = y0 + up;   // the drawn ball's bottom middle
+      const t = (c.y - y0) / Math.max(c.y - dy, 1e-3);                    // the camera's ray through it, down to the floor
+      fx += x - (c.x + (dx - c.x) * t);
+      fz += z - (c.z + (dz - c.z) * t);
+    }
+    return [fx, fz];
+  }
+
+  // a rice ball landing at (x, z): eaten mirrored if she walks to it rightwards on screen (the front walk is mirrored
+  // then, and she keeps that when she stops)
+  const pa = new THREE.Vector3(), pb = new THREE.Vector3();
+  const mirrorFor = (x, z) => pa.set(x, 0, z).project(camera).x > pb.set(st.pos.x, 0, st.pos.y).project(camera).x;
+  const food = createFood({ scene, camera, nav, dof, ball, faceAt, mirrorFor });
 
   // --- state -------------------------------------------------------------------------------------------------
   const spots = {};
@@ -190,7 +317,7 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
     if (st.anim === id) return;
     st.anim = id; st.frame = 0; st.clock = 0;
     mat.map = mat.emissiveMap = sprite.userData.depthMaterial.map = anims[id].tex;
-    sprite.geometry = anims[id].geo || geo;
+    sprite.geometry = geoOf(anims[id]);
     anims[id].resident = true;
   }
 
@@ -226,7 +353,7 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
       while (todo.length) {
         const i = Math.max(0, todo.indexOf(anims[st.anim]));      // what she plays now first
         const a = todo.splice(i, 1)[0];
-        try { hiUp.push([a, await loadKtx2(a.hi.ktx2, a.hi.w, a.hi.h, a.hi.cols)]); } catch (e) { console.warn('fish: sharp atlas', a.hi.ktx2, e); }
+        try { hiUp.push([a, await loadKtx2(a.hi.ktx2, a.hi.w, a.hi.h, a.hi.cols, a.pack?.hi)]); } catch (e) { console.warn('fish: sharp atlas', a.hi.ktx2, e); }
       }
     };
     await Promise.all([next(), next()]);
@@ -356,7 +483,7 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
       seats[name] = { x, z, y, approach: ap, parts, points, arms: arms ? armrests(arms) : [] };
     }
     machine = createMachine({
-      st, anims, camera, nav, food, say, spots, seats, speed: MODE.speed, cat: CAT && nav.snap(...CAT),
+      st, anims, camera, nav, food, say, spots, seats, speed: MODE.speed, cat: CAT && nav.snap(...CAT), eatSpot,
       setAnim: (id) => setAnim(id),
     });
   }
@@ -381,7 +508,9 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
         const box = anims[st.anim].box;
         const h = box ? -(box[1] + (1 - hitMe.uv.y) * (box[3] - box[1])) / (meta.standPx || 266.67)
           : (hitMe.uv.y - (1 - meta.feet)) / charFrac;
-        machine.clicked(h > 0.78 ? 'head' : h > 0.5 ? 'face' : 'body');
+        // (in standing heights above her foot line; seated, her head is lower: forehead ~0.55, chin ~0.29)
+        const [headH, faceH] = st.pose === 'sit' ? [0.55, 0.29] : [0.78, 0.5];
+        machine.clicked(h > headH ? 'head' : h > faceH ? 'face' : 'body');
         return;
       }
       if (st.anim !== 'eat') {
@@ -405,6 +534,16 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
 
   // --- per frame ---------------------------------------------------------------------------------------------
   const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3(), head = new THREE.Vector3();
+  // lying / sitting poses reach below the standing foot line: lift her so her lowest point rests on the floor
+  // (from the clip's start value to its end value as it plays). Metres.
+  function lowLift(a, frame) {
+    if (!a.ground) return 0;
+    const k = a.loop || a.frames < 2 ? 0 : frame / (a.frames - 1);
+    return (a.ground[0] + (a.ground[1] - a.ground[0]) * k * k * (3 - 2 * k)) * MPC;
+  }
+  /** How far below the standing foot line her lowest point is in `frame` (canvas px; packed clips only). */
+  const bottomOf = (a, frame) => a.box[1] + a.boxes[frame][3] * (a.box[3] - a.box[1]);
+
   function update(t) {
     const dt = st.frozen ? 0 : Math.min(t - st.last, 0.1);     // frozen (__fish.freeze): same frame, no plans
     st.last = t;
@@ -474,25 +613,31 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
     // the sharp atlas when she is big on screen and it is in, else the regular one (same frames, same layout)
     const tex = sharp && cur.hiTex ? cur.hiTex : cur.tex;
     if (mat.map !== tex) mat.map = mat.emissiveMap = sprite.userData.depthMaterial.map = tex;
-    showFrame(tex, st.frame);
+    const box = cur.boxes?.[st.frame];
+    if (box) setQuad(cur, st.frame);
+    showFrame(tex, st.frame, box);
     const ntex = cur.ntex || FLAT_NORMAL;           // in the regular atlas's layout, also under a sharp frame
     if (mat.normalMap !== ntex) mat.normalMap = ntex;
-    if (cur.ntex) showFrame(ntex, st.frame);
+    if (cur.ntex) showFrame(ntex, st.frame, box);
     // lighting (lighting.js): the two-tone look (if on, uFishCel) only for clips with a normal map
     const shaped = !!cur.ntex && !cur.flatNormals && mat.normalScale.x > 0;   // flatNormals: a map only for the rim
     light.uFishStep.value = shaped ? 1 : 0;
     light.uFishToon.value = dof.toon;
-    // lying / sitting poses reach below the standing foot line: lift her so her lowest point rests on the floor
-    // (from the clip's start value to its end value as it plays)
-    if (cur.ground) {
-      const k = cur.loop || cur.frames < 2 ? 0 : st.frame / (cur.frames - 1);
-      sprite.position.y = (cur.ground[0] + (cur.ground[1] - cur.ground[0]) * k * k * (3 - 2 * k)) * MPC;
-    } else sprite.position.y = 0;
+    sprite.position.y = lowLift(cur, st.frame);
+    // in the air on the way onto / off a seat: machine.js flies her lowest point on a jump arc, so the clip's own rise
+    // (it jumps on the spot, slowly, and hangs at the top) comes out, eased from its takeoff to its landing frame
+    if (st.lift && cur.boxes && cur.air) {
+      const [f0, f1] = airFrames(cur);
+      if (st.frame > f0 && st.frame < f1) {
+        const u = (st.frame - f0) / (f1 - f0), low = (f) => lowLift(cur, f) - bottomOf(cur, f) * MPC;
+        sprite.position.y -= low(st.frame) - (low(f0) + (low(f1) - low(f0)) * u);
+      }
+    }
 
-    // place, face the camera (around Y only), mirror for walking right
+    // place, face the camera (around Y only, see faceAt), mirror for walking right
     const y = st.y ?? nav.floorAt(st.pos.x, st.pos.y);      // st.y: on a seat, or in the air on the way there
     root.position.set(st.pos.x, y, st.pos.y);
-    sprite.rotation.y = Math.atan2(camera.position.x - st.pos.x, camera.position.z - st.pos.y);
+    sprite.rotation.y = faceAt(st.pos.x, st.pos.y);
     // Up on a seat, the flat sprite stands in the middle of the cushion, so the cushion's front and the armrests cut
     // through her. Two corrections, eased in with the height she has jumped up:
     // - the bottom of a drawn sitting figure is her legs, in front of where she sits: that edge goes SEAT_FRONT
@@ -544,7 +689,12 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
       }
     }
     sprite.scale.set(st.mirror ? -s : s, s, s);
-    shadows.update(dt, root.position, `${st.anim}:${st.frame}:${st.mirror}`);
+    // up on a seat the armrests must still cover her (above), so only on the floor
+    tmpA.set(st.pos.x, y + CHAR_HEIGHT * 0.5, st.pos.y).add(sprite.position);
+    const camDist = tmpA.distanceTo(camera.position);
+    light.uFishNear.value = Math.max(0.2, (camDist - NEAR_PULL * (1 - up)) / camDist);
+    groundShadow(cur);
+    shadows.update(dt, root.position, `${st.anim}:${st.frame}:${st.mirror}:${sprite.rotation.y.toFixed(2)}`);
     updateKey(root.position.x, root.position.y + CHAR_HEIGHT * 0.6, root.position.z);   // the rim's light sum (+ two-tone key)
 
     // bubble above her head
@@ -553,6 +703,35 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
       bubble.style.left = `${(head.x * 0.5 + 0.5) * window.innerWidth}px`;
       bubble.style.top = `${(-head.y * 0.5 + 0.5) * window.innerHeight}px`;
     } else bubble.classList.remove('on');
+  }
+
+  // Her shadow (lighting.js castShadows): how much of the bottom of her picture lies on the floor, from how tall she
+  // is in this frame (her feet standing, ~10 cm sitting, ~20 lying), and how far back that strip reaches: as far as
+  // the camera's downward angle makes it on screen (at most GROUND_DEPTH times its height).
+  const GROUND = [0.04, 0.25], GROUND_DEPTH = 2.5;
+  function groundShadow(a) {
+    const [, t, , b] = a.box || [0, -meta.frameH * charFrac, 0, 0];
+    const y0 = a.boxes?.[st.frame]?.[1] ?? 0;
+    const top = -(t + y0 * (b - t)) * MPC + sprite.position.y;      // the top of her picture above what she is on
+    const low = 1 - Math.min(Math.max(top / CHAR_HEIGHT, 0), 1);   // 0 standing ... ~0.6 lying
+    const g = GROUND[0] + GROUND[1] * low;
+    sprite.getWorldPosition(tmpA);
+    const d = Math.hypot(camera.position.x - tmpA.x, camera.position.z - tmpA.z) || 1;   // how far, for the downward angle
+    const back = g * Math.min(d / Math.max(camera.position.y - root.position.y, 0.05), GROUND_DEPTH);
+    const nx = Math.sin(sprite.rotation.y), nz = Math.cos(sprite.rotation.y);        // her picture's normal: to the screen
+    light.uFishGround.value = g;
+    light.uFishPivot.value.set(tmpA.x - nx * back, tmpA.z - nz * back);
+    // the round shadow: facing the camera like her, under the middle of her frame when she is low (standing, under
+    // her feet), and wider the lower she is
+    const [l, , r] = a.box || [0, 0, 0, 0];
+    const bx = a.boxes?.[st.frame];
+    const mid = bx ? l + ((bx[0] + bx[2]) / 2) * (r - l) : (l + r) / 2;   // canvas px from her feet
+    const cx = mid * MPC * Math.min(low * 2.5, 1) * (st.mirror ? -1 : 1);
+    const ry = sprite.rotation.y, ax = Math.cos(ry), az = -Math.sin(ry);   // across the screen; towards the camera: (-az, ax)
+    const ra = BLOB.radius * (1 + BLOB.wider * low * 1.6), rb = BLOB.radius * BLOB.depth * (1 + low);
+    CONTACT.uContact.value.set(root.position.x + ax * cx - az * BLOB.front, root.position.y,
+      root.position.z + az * cx + ax * BLOB.front, BLOB.strength);
+    CONTACT.uContactAxes.value.set(ax / ra, az / ra, -az / rb, ax / rb);
   }
 
   const api = {
@@ -574,6 +753,8 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
     do: (what) => machine && (machine.sitOn(what) || machine.doPose(what) || machine.oneShot(what)),
     say,
     throwFood: (x, z) => food.throwAt(x, z),
+    /** debug: the thrown rice balls (food.js) */
+    food,
     get state() {
       return { x: +st.pos.x.toFixed(2), z: +st.pos.y.toFixed(2), anim: st.anim, walking: st.path.length > 0, ...(machine ? machine.state : {}) };
     },
@@ -583,12 +764,14 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
     /** normal-map strength: 0 = flat as before, 1 = as generated (try 0.5 ... 2) */
     /** her lighting uniforms (lighting.js), to try values live: __fish.light.uFishCel.value = 1 (two-tone on) */
     light,
+    /** her round contact shadow in the room's lighting (toon.js CONTACT): uContact.w is its strength */
+    contact: CONTACT,
     /** debug: give the clip she plays now another normal map from public/fish (e.g. to compare new_idle_n.webp) */
-    normalFile: async (file) => { const a = anims[st.anim]; a.ntex?.dispose(); a.ntex = await loadNormals(file, a.tex); return file; },
-    /** debug: run her update once now (with the page's loop paused, e.g. in a background tab) */
-    tick: () => update(st.last),
+    normalFile: async (file) => { const a = anims[st.anim]; a.ntex?.dispose(); a.ntex = await loadNormals(a, file); return file; },
+    /** debug: run her update once now (with the page's loop paused, e.g. in a background tab), `dt` seconds on */
+    tick: (dt = 0) => update(st.last + dt),
     /** debug: hold her on her current frame (or on `frame`) and stop her from doing anything (for comparing looks) */
-    freeze: (on = true, frame) => { st.frozen = on; if (frame != null) { st.frame = frame; st.clock = 0; } return on; },
+    freeze: (on = true, frame) => { st.frozen = on; if (frame != null) { st.frame = Math.min(frame, anims[st.anim].frames - 1); st.clock = 0; } return on; },
     normals: (k = NORMAL_STRENGTH) => { mat.normalScale.set(k, k); return k; },
     hi: () => ({ sharp, atlases: Object.fromEntries(Object.entries(anims).filter(([, x]) => x.hi).map(([id, x]) => [id, x.hiTex ? 'ready' : 'waiting'])) }),
   };
@@ -596,20 +779,6 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
   return { update, api };
 }
 
-function blobTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 64;
-  const g = c.getContext('2d');
-  const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-  grad.addColorStop(0, 'rgba(10,6,30,0.32)');
-  grad.addColorStop(0.6, 'rgba(10,6,30,0.12)');
-  grad.addColorStop(1, 'rgba(10,6,30,0)');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 64, 64);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
 
 const rand = (a, b) => a + Math.random() * (b - a);
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
