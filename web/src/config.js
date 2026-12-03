@@ -253,3 +253,5 @@ export const TOON = {
 
 /** Depth of field: blur radius as a fraction of the screen height, and vignette strength. */
 export const DOF = { maxBlur: 0.016, vignette: 0.55 };
+// screen-space ambient occlusion (effects/dof.js step 4): `radius` in metres, `bias` keeps flat surfaces clear
+export const AO = { on: true, radius: 0.5, intensity: 2.2, bias: 0.08, maxDist: 20 };

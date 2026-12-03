@@ -4,7 +4,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
-import { B, ROOM, VIEWS, OUTSIDE, LIGHTS, WATT_TO_CD, SWITCHES, FOG_COLOR, FOG_DENSITY, BACKGROUND, DOF, BLOOM, SCENES, TOON } from './config.js';
+import { B, ROOM, VIEWS, OUTSIDE, LIGHTS, WATT_TO_CD, SWITCHES, FOG_COLOR, FOG_DENSITY, BACKGROUND, DOF, AO, BLOOM, SCENES, TOON } from './config.js';
 import { createRain } from './effects/rain.js';
 import { animateWhale } from './effects/whale.js';
 import { animateFish } from './effects/fish.js';
@@ -60,7 +60,7 @@ document.addEventListener('pointerleave', () => { rig.wantYaw = 0; rig.wantPitch
 // post-processing: scene -> depth of field + toon outline + vignette -> bloom -> colour grade (flat log picture -> LUT)
 const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 2 }));
 composer.addPass(new RenderPass(scene, camera));
-const dof = new DofPass(scene, camera, DOF, TOON);
+const dof = new DofPass(scene, camera, DOF, TOON, AO);
 composer.addPass(dof);
 const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), BLOOM.strength, BLOOM.radius, BLOOM.threshold);
 composer.addPass(bloom);
@@ -69,7 +69,7 @@ composer.addPass(gradePass);
 composer.setPixelRatio(renderer.getPixelRatio());
 composer.setSize(window.innerWidth, window.innerHeight);   // the target above starts at 1x1
 
-const state = { view: 'webcam', scene: 'night', rain: true, bloom: true, fog: true, dof: true, toon: TOON.on, flat: false, hfov: VIEWS.webcam.hfov, tween: null,
+const state = { view: 'webcam', scene: 'night', rain: true, bloom: true, fog: true, dof: true, ao: AO.on, toon: TOON.on, flat: false, hfov: VIEWS.webcam.hfov, tween: null,
   focus: { ...VIEWS.webcam.dof } };
 // values the current scene (night / dusk / day / fog) hands to the other effects
 const shared = { glow: 1, motes: 0.55, rainOpacity: 0.32, bloom: { strength: BLOOM.strength, threshold: BLOOM.threshold },
@@ -441,6 +441,7 @@ renderer.setAnimationLoop(() => {
   }
   dof.update(dt, state.focus);
   dof.blurEnabled = state.dof;
+  dof.aoEnabled = state.ao;
   bloom.enabled = state.bloom;
   bloom.strength = shared.bloom.strength;
   bloom.threshold = shared.bloom.threshold;
@@ -487,6 +488,7 @@ function setPixelRatio(pr) {
 // ------------------------------------------------------------------------------------------
 const toggleButton = (key) => document.querySelector(`#ui [data-toggle="${key}"]`);
 toggleButton('toon')?.classList.toggle('on', state.toon);
+toggleButton('ao')?.classList.toggle('on', state.ao);
 document.querySelectorAll('#ui [data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
 document.querySelectorAll('#ui [data-toggle]').forEach((b) => b.addEventListener('click', () => {
   const key = b.dataset.toggle;
