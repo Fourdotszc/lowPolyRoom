@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { LIGHTS, SCENES, SCENE_DURATION, GLOW_MATERIALS, BLOOM, FOG_COLOR, FOG_DENSITY, BACKGROUND } from '../config.js';
+import { GRADE_DEFAULT } from './grade.js';
 
 const C = (v) => new THREE.Color(v);
 
@@ -89,9 +90,11 @@ export function createAtmosphere({ scene, renderer, lights, materials, fog, shar
     sky: { night: 1, day: 0, dusk: 0, intensity: 1.5 },
     lights: {
       lamp: { mul: 1 }, screen: { mul: 1 },
-      sun: { mul: 1, color: groupColor('sun') }, sunOut: { mul: 1, color: groupColor('sunOut') },
+      sun: { mul: 1, color: groupColor('sun') },
+      sunOut: { mul: 1, color: groupColor('sunOut'), indoors: 1 },   // indoors: how much of it leaks through the wall into the room
       fillCool: { mul: 1, color: groupColor('fillCool') }, fillWarm: { mul: 1, color: groupColor('fillWarm') },
-      beam: { mul: 0 },              // low sun through the window: only some scenes turn it on
+      // sunlight through the window: only some scenes turn it on. `edge` / `edgeAmount`: the colour fringe where it meets shadow
+      beam: { mul: 0, color: groupColor('beam'), edge: C('#ff5a2a'), edgeAmount: 0 },
     },
     hemi: { intensity: 0, sky: C('#cfe2ff'), ground: C('#d8b99a') },
     fog: { color: C(FOG_COLOR), density: FOG_DENSITY },
@@ -103,10 +106,12 @@ export function createAtmosphere({ scene, renderer, lights, materials, fog, shar
     motes: 0.55,
     rainOpacity: 0.32,
     bloom: { strength: BLOOM.strength, threshold: BLOOM.threshold },
-    grade: { saturation: 1.0, tint: C('#ffffff') },
+    grade: GRADE_DEFAULT,            // colour grade, see effects/grade.js
+    fishGrade: GRADE_DEFAULT,        // the character's own grade; a scene without one uses its `grade` for her too
     materials: matBase,
   };
   const presets = Object.fromEntries(Object.entries(SCENES).map(([name, over]) => [name, resolve(base, over)]));
+  for (const [name, over] of Object.entries(SCENES)) if (!over.fishGrade) presets[name].fishGrade = resolve(presets[name].grade);
   const env = {};
   const state = { name: Object.keys(SCENES)[0], from: null, t: 1 };
   const current = resolve(presets[state.name]);
@@ -134,6 +139,10 @@ export function createAtmosphere({ scene, renderer, lights, materials, fog, shar
     shared.rainOpacity = v.rainOpacity;
     shared.bloom = v.bloom;
     shared.grade = v.grade;
+    shared.fishGrade = v.fishGrade;
+    shared.outdoorIndoors.value = v.lights.sunOut.indoors;
+    shared.sunEdge.value.copy(v.lights.beam.edge);
+    shared.sunEdgeAmount.value = v.lights.beam.edgeAmount;
     for (const g of glowing) g.m.emissiveIntensity = g.ei * v.glow;
     onGlowChange?.();
     fog.color.copy(v.fog.color);
@@ -152,8 +161,25 @@ export function createAtmosphere({ scene, renderer, lights, materials, fog, shar
         apply(presets[name]);
         env[name] = bake();
       }
-      apply(presets[state.name]);
+      // from here on only `current` is shown (never a preset itself): later changes to a preset reach the picture through it
+      mix(presets[state.name], presets[state.name], 1, current);
+      apply(current);
       scene.environment = env[state.name];
+    },
+    /**
+     * A colour grade of a scene as plain values. `key`: 'grade' (the room) or 'fishGrade' (the character);
+     * `original` = the one from config.js, whatever was set since.
+     */
+    grade(name, original = false, key = 'grade') {
+      return resolve(original ? resolve(base.grade, SCENES[name][key] ?? SCENES[name].grade) : presets[name][key]);
+    },
+    /** Replace a colour grade of a scene (the grading desk does this while you drag). */
+    setGrade(name, grade, key = 'grade') {
+      if (!presets[name]) return;
+      presets[name][key] = resolve(base.grade, grade);
+      if (name !== state.name || state.t < 1) return;          // another scene, or mid-blend: the blend picks it up
+      mix(presets[name][key], presets[name][key], 1, current[key]);
+      shared[key] = current[key];
     },
     /** Switch to another scene (blended), or jump there with `instant`. */
     set(name, instant = false) {

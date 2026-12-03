@@ -17,6 +17,7 @@ A cozy purple, whale-themed bedroom you can look around in the browser. The room
 - **Four scenes** — night, dusk, day and fog — that blend into each other over three seconds
 - **Seen through the webcam on the desk**: the view turns slowly as you move the mouse
 - **HD-2D style depth of field**, bloom, dust motes in the air
+- **PBR and toon rendering**, one button apart: the toon look mixes two-tone lighting, ink outlines and flatter textures into the PBR materials
 - **A living window**: rain, fog, and a whale swimming across the sky
 - **Small details**: fish in the aquarium, flickering candle, lamps you can click on and off
 - At dusk, a low sun rakes through the window and the window bars, chair and plants throw long shadows
@@ -33,7 +34,7 @@ Then open <http://127.0.0.1:5173>. The model `web/public/room.glb` is in the rep
 
 - Move the mouse to look around
 - Click the desk lamp, floor lamp, bedside lamp or lantern to switch it
-- Buttons at the bottom: the four scenes, rain, depth of field, bloom, fog
+- Buttons at the bottom: the four scenes, rain, depth of field, bloom, fog, toon rendering, the grading desk
 
 `npm run build` writes deployable static files to `web/dist`.
 
@@ -78,6 +79,8 @@ Scene presets are in `web/src/config.js`:
 
 - `SCENES` — what each scene changes compared with night: sky, light groups, fog, material colours, bloom, exposure, colour grade
 - `LIGHTS` — the lights and their strength; `Sun_Beam` is the low sun used at dusk
+- `grade` of each scene — the colour grade. The frame becomes a flat log picture first, and a 3D LUT turns it into the final colours; the "调色" button opens a grading desk with colour wheels for shadows, midtones and highlights. Paste the line it shows back into `config.js`, or export a `.cube`
+- `TOON` — the toon look: `amount` is the mix between PBR and toon (0 to 1), plus where the lit side ends and how soft that edge is, outline width, saturation
 - `VIEWS.webcam` — field of view, how far the view turns, and the locked focus distance
 
 ## Layout

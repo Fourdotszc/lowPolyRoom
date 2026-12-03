@@ -10,7 +10,9 @@ import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
  *    contributes when its own circle of confusion is large enough to reach this pixel, so blurry foreground
  *    objects bleed over sharp ones and bright points turn into soft bokeh discs. Alpha stores how blurry the result is.
  * 3. Composite at full resolution: sharp image where things are in focus, the blurred one elsewhere, then the
- *    scene's colour grade (saturation, tint) and the vignette.
+ *    vignette. (The colour grade of the scene comes last, after the bloom: see effects/grade.js.)
+ *    In toon mode (`toon` > 0, see effects/toon.js) this pass also draws the ink outline (wherever the depth has a
+ *    step or a crease, and only where the image is in focus) and adds the toon grade: more saturation, tinted darks.
  *
  * Focus is defined in metres from the camera: everything within `range` of `focus` is sharp, blur then grows
  * to its maximum over `falloff` metres.
@@ -26,7 +28,7 @@ const COMMON = /* glsl */ `
 const VERT = /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 
 export class DofPass extends Pass {
-  constructor(scene, camera, { maxBlur = 0.016, vignette = 0.55 } = {}) {
+  constructor(scene, camera, { maxBlur = 0.016, vignette = 0.55 } = {}, toon = {}) {
     super();
     this.scene = scene;
     this.camera = camera;
@@ -37,6 +39,8 @@ export class DofPass extends Pass {
     this.depthMaterial = new THREE.MeshBasicMaterial({ colorWrite: false });
     this.focus = { focus: 3, range: 0.8, falloff: 2.5 };
     this.blurEnabled = true;
+    this.toon = 0;                          // 0 = PBR ... 1 = toon: outline + toon grade (set every frame)
+    this.source = null;                     // the untouched render this pass last read (its alpha is the sprite mask, see effects/grade.js)
 
     const shared = {
       tDepth: { value: this.depthTarget.depthTexture },
@@ -86,13 +90,37 @@ export class DofPass extends Pass {
     this.compositeMaterial = new THREE.ShaderMaterial({
       uniforms: { ...shared, tColor: { value: null }, tBlur: { value: this.blurTarget.texture }, uBlurOn: { value: 1 },
         uTexel: { value: new THREE.Vector2(1, 1) }, uVignette: { value: vignette },
-        uSaturation: { value: 1 }, uTint: { value: new THREE.Color(1, 1, 1) } },   // colour grade of the current scene
+        uToon: { value: 0 }, uPixel: { value: new THREE.Vector2(1, 1) },
+        uOutline: { value: toon.outline ?? 0 }, uOutlineWidth: { value: toon.outlineWidth ?? 1 },
+        uOutlineNear: { value: toon.outlineNear ?? 1e6 }, uOutlineMin: { value: toon.outlineMin ?? 1 }, uMinWidth: { value: 1 }, uOutlineColor: { value: new THREE.Color(toon.outlineColor ?? '#000000') },
+        uToonSaturation: { value: toon.saturation ?? 1 }, uToonShadow: { value: new THREE.Color(toon.shadowTint ?? '#000000') }, uToonLift: { value: toon.shadowLift ?? 0 } },
       vertexShader: VERT,
       fragmentShader: COMMON + /* glsl */ `
         uniform sampler2D tColor; uniform sampler2D tBlur;
-        uniform float uBlurOn, uVignette, uSaturation; uniform vec2 uTexel; uniform vec3 uTint;
+        uniform float uBlurOn, uVignette; uniform vec2 uTexel;
+        uniform float uToon, uOutline, uOutlineWidth, uOutlineNear, uOutlineMin, uMinWidth, uToonSaturation, uToonLift; uniform vec2 uPixel; uniform vec3 uOutlineColor, uToonShadow;
+        // 1 / distance is linear across a flat surface on screen, so its second difference is zero there and
+        // jumps at silhouettes (a step) and at creases (a kink)
+        // The line gets thinner with distance: full width up to uOutlineNear metres, then in proportion to 1 / distance
+        // (like a line of fixed size in the scene), down to uOutlineMin of the width. A line cannot be drawn thinner
+        // than one screen pixel, so beyond that point it fades instead.
+        float edge(vec2 uv) {
+          vec2 o = uPixel * uOutlineWidth;
+          float zc = dist(uv);
+          // the line belongs to the nearest surface around this pixel: that one's distance sets the width
+          float zn = min(zc, min(min(dist(uv - vec2(o.x, 0.0)), dist(uv + vec2(o.x, 0.0))), min(dist(uv - vec2(0.0, o.y)), dist(uv + vec2(0.0, o.y)))));
+          float w = uOutlineWidth * clamp(uOutlineNear / zn, uOutlineMin, 1.0);
+          float fade = min(1.0, w / uMinWidth);
+          o = uPixel * max(w, uMinWidth);
+          float c = 1.0 / zc;
+          float h = 1.0 / dist(uv - vec2(o.x, 0.0)) + 1.0 / dist(uv + vec2(o.x, 0.0)) - 2.0 * c;
+          float v = 1.0 / dist(uv - vec2(0.0, o.y)) + 1.0 / dist(uv + vec2(0.0, o.y)) - 2.0 * c;
+          float e = (abs(h) + abs(v)) / c;
+          return smoothstep(0.012, 0.045, e) * fade * (1.0 - smoothstep(25.0, 60.0, zc));
+        }
         void main() {
           vec3 col = texture2D(tColor, vUv).rgb;
+          float sharp = 1.0;
           if (uBlurOn > 0.5) {
             // 5-tap tent over the half-resolution blur removes the remaining sampling grain
             vec4 b = texture2D(tBlur, vUv) * 2.0;
@@ -104,8 +132,12 @@ export class DofPass extends Pass {
             // mild blur keeps most of the full-resolution image; only strong blur relies on the half-res one
             float k = smoothstep(0.02, 0.4, max(coc(dist(vUv)), b.a));
             col = mix(col, b.rgb, k);
+            sharp = 1.0 - smoothstep(0.0, 0.5, k);
           }
-          col = mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, uSaturation) * uTint;
+          if (uToon > 0.0) col *= mix(vec3(1.0), uOutlineColor, edge(vUv) * uOutline * uToon * sharp);
+          float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+          col = mix(vec3(lum), col, mix(1.0, uToonSaturation, uToon));
+          col += uToonShadow * (uToonLift * uToon * exp(-lum * 8.0));
           vec2 q = vUv - 0.5;
           float v = 1.0 - smoothstep(0.32, 0.86, length(q * vec2(1.0, 1.15)));
           col *= mix(1.0, v, uVignette);
@@ -123,6 +155,9 @@ export class DofPass extends Pass {
     this.blurTarget.setSize(hw, hh);
     this.shared.uAspect.value = width / height;
     this.compositeMaterial.uniforms.uTexel.value.set(1 / hw, 1 / hh);
+    const px = Math.max(1, height / 900);                                     // one "outline pixel": 1 px on a 900 px high screen
+    this.compositeMaterial.uniforms.uPixel.value.set(px / width, px / height);
+    this.compositeMaterial.uniforms.uMinWidth.value = 1 / px;                 // one real pixel, in outline pixels
   }
 
   /** Smoothly approach the wanted focus settings. */
@@ -134,12 +169,14 @@ export class DofPass extends Pass {
   render(renderer, writeBuffer, readBuffer) {
     const s = this.shared;
     const { scene, camera } = this;
+    this.source = readBuffer.texture;
     s.uNear.value = camera.near;
     s.uFar.value = camera.far;
     s.uFocus.value = this.focus.focus;
     s.uRange.value = this.focus.range;
     s.uFalloff.value = this.focus.falloff;
-    if (this.blurEnabled) {
+    const outline = this.toon > 0 && this.compositeMaterial.uniforms.uOutline.value > 0;
+    if (this.blurEnabled || outline) {            // both need the depth of the scene
       const prev = { override: scene.overrideMaterial, vis: this.hidden.map((o) => o.visible) };
       for (const o of this.hidden) o.visible = false;
       scene.overrideMaterial = this.depthMaterial;
@@ -160,13 +197,15 @@ export class DofPass extends Pass {
         }
         renderer.autoClear = autoClear;
       }
-
+    }
+    if (this.blurEnabled) {
       this.gatherMaterial.uniforms.tColor.value = readBuffer.texture;
       renderer.setRenderTarget(this.blurTarget);
       this.gatherQuad.render(renderer);
     }
     this.compositeMaterial.uniforms.tColor.value = readBuffer.texture;
     this.compositeMaterial.uniforms.uBlurOn.value = this.blurEnabled ? 1 : 0;
+    this.compositeMaterial.uniforms.uToon.value = this.toon;
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
     this.compositeQuad.render(renderer);
   }
