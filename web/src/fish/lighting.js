@@ -37,7 +37,7 @@ export const SHAPE = 2.5;
 // scripts/fish_normals.py; clips without a normal map of their own get a flat one for this).
 // Each lamp's band is as wide as its rim is bright against all the light on her: a lamp that dominates from behind a
 // broad, even band, a fill light or a faint one a hairline, and in a dim room every band narrower
-// (width = RIM.width x (1 - e^(-r / ref)), r = rim brightness / (light on her + floor)), its inner edge soft over a third of that.
+// (width = RIM.width x (1 - e^(-r / ref)), r = rim brightness / (light on her + floor)), its inner edge a little soft.
 // sheen: x that reflection (1 = physical); width: the widest band, as a fraction of her standing height on screen (the
 // same look near and far); ref: the r that gives ~2/3 of that; floor: light (three.js units) added to the sum, so a
 // dim room gives narrower bands; sharp: exponent of the reflection lobe
@@ -111,8 +111,10 @@ export function wrapLighting(material, { outdoor = { value: 0 } } = {}) {
 	vec3 fishSheen = directLight.color * fishEdgeNL * uFishRim.x * ( uFishRim.z + 2.0 ) / ( 2.0 * PI ) * pow( fishNH, uFishRim.z );
 	float fishR = dot( fishSheen, vec3( 0.2126, 0.7152, 0.0722 ) ) / ( uFishLightSum + uFishRimFloor );
 	float fishW = uFishRim.y * ( 1.0 - exp( - fishR / uFishRimRef ) );
-	float fishSoft = max( 0.5, 0.35 * fishW );         // the band's inner edge: soft over a third of its width
-	float fishIn = 1.0 - smoothstep( fishW - fishSoft, fishW + fishSoft, fishEdgeDist );
+	// the band's inner edge: a little soft (15% of its width, at least half a pixel), mostly beyond fishW, so the band
+	// is as wide and bright as with a crisp edge (a softer one looked smudged and dimmer)
+	float fishSoft = max( 0.5, 0.15 * fishW );
+	float fishIn = 1.0 - smoothstep( fishW - 0.5 * fishSoft, fishW + 1.5 * fishSoft, fishEdgeDist );
 	// ... and inside the band: at least the sideways surface's diffuse light, plus the sheen
 	dotNL = max( dotNL, fishIn * fishEdgeNL );
 	reflectedLight.directSpecular += fishSheen * fishIn;`,
