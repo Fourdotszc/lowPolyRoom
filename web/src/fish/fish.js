@@ -6,6 +6,7 @@ import { createCat } from './cat.js';
 import { wrapLighting, castShadows, keyLight } from './lighting.js';
 import { createMachine, POSES, airFrames } from './machine.js';
 import { CONTACT } from '../effects/toon.js';
+import { lens } from '../effects/crt.js';
 
 /**
  * 大肥鱼: a 2D sprite character standing in the 3D room (HD-2D style).
@@ -612,7 +613,7 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
   renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
   renderer.domElement.addEventListener('pointerup', (e) => {
     if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
-    ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+    lens.toScene(ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1));
     ray.setFromCamera(ndc, camera);
     // her: only the middle of the quad counts, so clicks next to her fall through to the floor
     const hitMe = ray.intersectObject(sprite)[0];
@@ -834,7 +835,7 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
 
     // bubble above her head
     if (st.bubbleUntil > t) {
-      head.set(st.pos.x, y + CHAR_HEIGHT + 0.08, st.pos.y).project(camera);
+      lens.toScreen(head.set(st.pos.x, y + CHAR_HEIGHT + 0.08, st.pos.y).project(camera));   // where the curved screen shows it
       bubble.style.left = `${(head.x * 0.5 + 0.5) * window.innerWidth}px`;
       bubble.style.top = `${(-head.y * 0.5 + 0.5) * window.innerHeight}px`;
     } else bubble.classList.remove('on');
