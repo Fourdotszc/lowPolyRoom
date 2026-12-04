@@ -22,6 +22,13 @@ const SCALE = 1.2;                // her size: 1 = 0.8 m tall. Walking speed and
 const CHAR_HEIGHT = 0.8 * SCALE;  // metres from feet to the top of the head
 const SPEED = { walk_side: 0.95 * SCALE, walk_front: 0.7 * SCALE };
 const WANDER = [7, 16];           // seconds of idling before she wanders off on her own
+// her walk clips play this much faster than sprites.json says, and she covers that much more ground, so her soles
+// stay put on the floor. 1 = as built (new_walk 45 fps, walk_back 36, walk_back_diag 43). The walks away from the
+// camera (walk_back, walk_back_diag) are sped up by backRate on top of that. Live: __fish.walkRate(k, back)
+let walkRate = 1.2;
+let backRate = 1.25;
+const isWalk = (id) => /^(new_)?walk/.test(id);
+const rateOf = (id) => (isWalk(id) ? walkRate * (/walk_back/.test(id) ? backRate : 1) : 1);
 
 // Default (?fish=new or nothing): the NewSetting.png character with her full set (stand / sit / lie / sleep / phone /
 // furniture...), driven by the animation state machine in machine.js (see docs/fish_state_machine.md).
@@ -589,7 +596,8 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
       seats[name] = { x, z, y, approach: ap, parts, points, arms: arms ? armrests(arms) : [] };
     }
     machine = createMachine({
-      st, anims, camera, nav, food, say, spots, seats, speed: MODE.speed, cat: cat?.pos, petSpot: cat && petSpot, eatSpot,
+      st, anims, camera, nav, food, say, spots, seats, get speed() { return MODE.speed * rateOf(st.anim); }, cat: cat?.pos,
+      petSpot: cat && petSpot, eatSpot,
       setAnim: (id) => setAnim(id),
     });
   }
@@ -673,7 +681,7 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
       const facesLeft = anims[ALIAS[id] || id].faces === 'left';
       if (facesLeft && Math.abs(sx) > 1e-4) st.mirror = sx > 0;             // atlases marked faces: left
       if (!facesLeft) st.mirror = false;
-      const step = (MODE.speed || SPEED[id]) * dt;
+      const step = (MODE.speed || SPEED[id]) * walkRate * dt;
       if (len <= step) {
         st.pos.copy(next);
         st.path.shift();
@@ -698,7 +706,7 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
     // frames
     const a = anims[st.anim];
     st.clock += dt;
-    const fpsDt = 1 / (a.fps || meta.fps);          // quick steps (her pitter-patter walk) play at 24
+    const fpsDt = 1 / ((a.fps || meta.fps) * rateOf(st.anim));   // walks sped up (walkRate, backRate)
     while (st.clock >= fpsDt) {
       st.clock -= fpsDt;
       st.frame++;
@@ -906,6 +914,8 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
     tick: (dt = 0) => update(st.last + dt),
     /** debug: hold her on her current frame (or on `frame`) and stop her from doing anything (for comparing looks) */
     freeze: (on = true, frame) => { st.frozen = on; if (frame != null) { st.frame = Math.min(frame, anims[st.anim].frames - 1); st.clock = 0; } return on; },
+    /** how much faster than built her walks play (and she moves): 1 = as built; `back`: extra for the walks away */
+    walkRate: (k, back) => { if (k > 0) walkRate = k; if (back > 0) backRate = back; return { walkRate, backRate }; },
     normals: (k = NORMAL_STRENGTH) => { mat.normalScale.set(k, k); return k; },
     hi: () => ({ sharp, atlases: Object.fromEntries(Object.entries(anims).filter(([, x]) => x.hi).map(([id, x]) => [id, x.hiTex ? 'ready' : 'waiting'])) }),
   };
