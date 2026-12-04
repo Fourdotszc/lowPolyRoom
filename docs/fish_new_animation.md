@@ -166,7 +166,7 @@ python scripts/fish_pack_check.py new_新id
 
 ## 9. 在房间里验证
 
-打开 `http://localhost:5173/?fish=new`，在控制台：
+打开 `http://localhost:5173/`（新角色是默认的），在控制台：
 
 ```js
 __fish.do('姿势名')       // 进入某姿势，或 __fish.do('新单次表演名')

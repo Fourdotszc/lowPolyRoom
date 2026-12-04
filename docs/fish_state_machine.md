@@ -1,6 +1,6 @@
 # 新人设（NewSetting.png）动画状态机
 
-在房间里查看：`http://localhost:5173/?fish=new`
+在房间里查看：`http://localhost:5173/`（新角色是默认的；老的女仆角色用 `?fish=old`）
 所有动画并排预览：`http://localhost:5173/fish/review.html`
 加一段新动画的完整步骤（生成 → 超分 → 抠像 → 图集 → 法线和轮廓距离 → 裁切压缩 → 接入）：[fish_new_animation.md](fish_new_animation.md)
 

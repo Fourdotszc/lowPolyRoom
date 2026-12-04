@@ -11,7 +11,7 @@ import { CONTACT } from '../effects/toon.js';
  *
  * - The sprite is a camera-facing quad (turns around Y only) that plays frame atlases made by scripts/build_sprites.py.
  * - She walks on a navigation grid that is measured from the room itself (rays cast down onto the floor).
- * - Click her: she reacts. Click the floor: she walks there. ?fish=new: click the bed, sofa or chair: she jumps up and sits on it. "丢饭团" mode: the click throws a rice ball instead,
+ * - Click her: she reacts. Click the floor: she walks there. Click the bed, sofa or chair: she jumps up and sits on it. "丢饭团" mode: the click throws a rice ball instead,
  *   she walks over and eats it. When nothing happens she wanders between a few named spots.
  * - `window.__fish` exposes the same actions (goTo / play / say / throwFood) for the agent that will drive her later.
  */
@@ -21,17 +21,19 @@ const CHAR_HEIGHT = 0.8 * SCALE;  // metres from feet to the top of the head
 const SPEED = { walk_side: 0.95 * SCALE, walk_front: 0.7 * SCALE };
 const WANDER = [7, 16];           // seconds of idling before she wanders off on her own
 
+// Default (?fish=new or nothing): the NewSetting.png character with her full set (stand / sit / lie / sleep / phone /
+// furniture...), driven by the animation state machine in machine.js (see docs/fish_state_machine.md).
+// ?fish=old: the earlier maid character (idle, walks and two click reactions).
 // ?fish=h3: preview her own varsity-jacket animations (MiniMax H3, scripts/fish_h3.py). Only idle and the click
 // reactions exist in that outfit so far, so she doesn't wander off on her own there (walking is still the maid set).
-// ?fish=new: the NewSetting.png character with her full set (stand / sit / lie / sleep / phone / furniture...),
-// driven by the animation state machine in machine.js (see docs/fish_state_machine.md).
 const MODES = {
+  old: { alias: {}, click: ['happy', 'shy'], wander: true },
   h3: { alias: { idle: 'idle_h3' }, click: ['jump_h3', 'jump_heart_h3'], wander: false },
   // the NewSetting character: every animation comes from her own set (new_*), driven by the state machine in
   // machine.js. speed: her pitter-patter steps are short, she covers little ground per second.
   new: { alias: {}, click: [], wander: true, speed: 0.4 * SCALE, machine: true, only: (id) => id.startsWith('new_') },
 };
-const MODE = MODES[new URLSearchParams(location.search).get('fish')] || { alias: {}, click: ['happy', 'shy'], wander: true };
+const MODE = MODES[new URLSearchParams(location.search).get('fish')] || MODES.new;
 MODE.only ||= (id) => !id.startsWith('new_');     // only load the atlases this mode plays
 const IDLE = MODE.machine ? POSES.stand.idle : (MODE.alias.idle || 'idle');
 
@@ -459,7 +461,7 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
     return best;
   }
 
-  // --- the state machine (?fish=new) ------------------------------------------------------------------------------
+  // --- the state machine (the new character) ----------------------------------------------------------------------
   let machine = null;
   if (MODE.machine) {
     const seats = {};
@@ -749,7 +751,7 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
       return true;
     },
     play: (id) => (machine ? machine.oneShot(id) : play(id)),
-    /** ?fish=new: go into a pose ('sit', 'lie', 'sleep', 'hold_stand'...) or sit on a seat ('bed', 'sofa', 'chair'). */
+    /** the new character: go into a pose ('sit', 'lie', 'sleep', 'hold_stand'...) or sit on a seat ('bed', 'sofa', 'chair'). */
     do: (what) => machine && (machine.sitOn(what) || machine.doPose(what) || machine.oneShot(what)),
     say,
     throwFood: (x, z) => food.throwAt(x, z),

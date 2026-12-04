@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 /**
- * Animation state machine for the ?fish=new character, in the spirit of a Unity Animator Controller.
+ * Animation state machine for the new (NewSetting.png) character, in the spirit of a Unity Animator Controller.
  *
  * States are POSES (each with an idle loop, or none if she never rests there); EDGES are the transition clips
  * between them (scripts/fish_batch.py makes every clip start on the exact frame the previous one ends on). A state
