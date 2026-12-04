@@ -233,15 +233,28 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
       .replace('#include <project_vertex>', `#include <project_vertex>${ARM_VERT_MAIN}`);
     shader.fragmentShader = shader.fragmentShader.replace('void main() {', `${ARM_FRAG}void main() {`);
   }
+  // A soft outline: an alpha test cuts her picture off hard at alpha 0.5, a stair of whole pixels the room's MSAA
+  // doesn't smooth (and her rim light, lying right along it, makes it glare). So she is blended over the room instead:
+  // across about one screen pixel around alpha 0.5 her coverage goes from 0 to 1. Her alpha is also the grade's mask
+  // of her (lighting.js writes 0 over her: effects/grade.js), so the blend keeps that: colour by coverage, the
+  // framebuffer's alpha times 1 - coverage (0 over her, in between along her edge).
+  mat.transparent = true;
+  mat.alphaTest = 0.01;
+  Object.assign(mat, { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation,
+    blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor });
   {
     const lit = mat.onBeforeCompile;
     mat.onBeforeCompile = (shader, renderer) => {
       lit(shader, renderer);
       withArm(shader);
       shader.fragmentShader = shader.fragmentShader.replace('#include <dithering_fragment>',
-        '#include <dithering_fragment>\n\tgl_FragDepth = fishArmDepth( fishArm() );');
+        '#include <dithering_fragment>\n\tgl_FragDepth = fishArmDepth( fishArm() );')
+        .replace('gl_FragColor.a = 0.0;', `float fishCov = clamp( ( diffuseColor.a - 0.5 ) / max( fwidth( diffuseColor.a ), 1e-3 ) + 0.5, 0.0, 1.0 );
+	if ( fishCov <= 0.0 ) discard;
+	gl_FragColor.a = fishCov;`);
     };
-    mat.customProgramCacheKey = () => 'fish-wrap-arm';
+    mat.customProgramCacheKey = () => 'fish-wrap-arm-soft';
   }
   const updateKey = keyLight({ lights, camera, uniforms: light });
   const geoOf = (a) => (a.boxes ? packGeo : a.geo || geo);

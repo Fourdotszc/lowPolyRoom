@@ -331,7 +331,7 @@ export function castShadows({ renderer, sprite, lights, charHeight, uniforms }) 
     if (!withHer) return true;
     const target = renderer.getRenderTarget(), autoClear = renderer.autoClear, mat = sprite.material;
     depth.map = mat.map;
-    depth.alphaTest = mat.alphaTest;
+    depth.alphaTest = 0.5;                            // her outline, not the soft edge of her picture (fish.js)
     depth.side = mat.side;
     sprite.updateWorldMatrix(true, false);            // her group was moved this frame: its world matrix is not yet
     sprite.material = depth;
