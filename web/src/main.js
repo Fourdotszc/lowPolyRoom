@@ -482,19 +482,34 @@ renderer.setAnimationLoop(() => {
 });
 
 /**
- * Adaptive resolution: if the GPU cannot hold ~45 fps, render at a lower pixel ratio.
- * Frames longer than 100 ms are ignored: that is the browser throttling a hidden tab, not a slow GPU.
+ * Adaptive resolution: if the GPU cannot hold ~45 fps, render at a lower pixel ratio; once it runs fast again for a
+ * while (GOOD_WINDOWS windows of 90 frames above ~55 fps), back up a step, up to the pixel ratio it started with.
+ * Without the way back, one slow spell (the window in the background, the browser holding it to 30 fps) left it
+ * blurry and jagged for good. The step that was too slow is not tried again for RETRY_MS, twice as long after each
+ * time it proves too slow again, so a GPU just short of it doesn't seesaw.
+ * Frames longer than 100 ms, and any while the page is hidden, are ignored: that is the browser throttling it, not
+ * a slow GPU.
  */
-const quality = { sum: 0, n: 0, min: 1.0, cooldown: 0 };
+const GOOD_WINDOWS = 4, RETRY_MS = 60000;
+const quality = { sum: 0, n: 0, min: 1.0, max: renderer.getPixelRatio(), cooldown: 0, good: 0, failedPr: Infinity, failedAt: 0, retry: RETRY_MS };
 function adaptResolution(raw) {
-  if (!world || raw > 0.1) return;
+  if (!world || raw > 0.1 || document.visibilityState !== 'visible') return;
   if (quality.cooldown > 0) { quality.cooldown--; return; }
   quality.sum += raw; quality.n++;
   if (quality.n < 90) return;
   const avg = quality.sum / quality.n;
   quality.sum = 0; quality.n = 0;
-  const pr = renderer.getPixelRatio();
-  if (avg > 1 / 45 && pr > quality.min) setPixelRatio(Math.max(quality.min, pr - 0.25));
+  const pr = renderer.getPixelRatio(), now = performance.now();
+  if (avg > 1 / 45 && pr > quality.min) {
+    setPixelRatio(Math.max(quality.min, pr - 0.25));
+    quality.retry = pr === quality.failedPr ? quality.retry * 2 : RETRY_MS;
+    Object.assign(quality, { good: 0, failedPr: pr, failedAt: now });
+    return;
+  }
+  quality.good = avg < 1 / 55 ? quality.good + 1 : 0;
+  if (quality.good < GOOD_WINDOWS || pr >= quality.max) return;
+  const next = Math.min(quality.max, pr + 0.25);
+  if (next < quality.failedPr || now - quality.failedAt > quality.retry) { setPixelRatio(next); quality.good = 0; }
 }
 
 function setPixelRatio(pr) {
