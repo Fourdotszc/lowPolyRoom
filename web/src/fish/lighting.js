@@ -37,7 +37,7 @@ export const SHAPE = 2.5;
 // scripts/fish_normals.py; clips without a normal map of their own get a flat one for this).
 // Each lamp's band is as wide as its rim is bright against all the light on her: a lamp that dominates from behind a
 // broad, even band, a fill light or a faint one a hairline, and in a dim room every band narrower
-// (width = RIM.width x (1 - e^(-r / ref)), r = rim brightness / (light on her + floor)), with a crisp inner edge.
+// (width = RIM.width x (1 - e^(-r / ref)), r = rim brightness / (light on her + floor)), its inner edge soft over a third of that.
 // sheen: x that reflection (1 = physical); width: the widest band, as a fraction of her standing height on screen (the
 // same look near and far); ref: the r that gives ~2/3 of that; floor: light (three.js units) added to the sum, so a
 // dim room gives narrower bands; sharp: exponent of the reflection lobe
@@ -111,7 +111,8 @@ export function wrapLighting(material, { outdoor = { value: 0 } } = {}) {
 	vec3 fishSheen = directLight.color * fishEdgeNL * uFishRim.x * ( uFishRim.z + 2.0 ) / ( 2.0 * PI ) * pow( fishNH, uFishRim.z );
 	float fishR = dot( fishSheen, vec3( 0.2126, 0.7152, 0.0722 ) ) / ( uFishLightSum + uFishRimFloor );
 	float fishW = uFishRim.y * ( 1.0 - exp( - fishR / uFishRimRef ) );
-	float fishIn = 1.0 - smoothstep( fishW - 0.5, fishW + 0.5, fishEdgeDist );
+	float fishSoft = max( 0.5, 0.35 * fishW );         // the band's inner edge: soft over a third of its width
+	float fishIn = 1.0 - smoothstep( fishW - fishSoft, fishW + fishSoft, fishEdgeDist );
 	// ... and inside the band: at least the sideways surface's diffuse light, plus the sheen
 	dotNL = max( dotNL, fishIn * fishEdgeNL );
 	reflectedLight.directSpecular += fishSheen * fishIn;`,
@@ -150,9 +151,17 @@ ${chunk}`],
 		vec2 ddx = dFdx( vNormalMapUv ), ddy = dFdy( vNormalMapUv );
 		vec2 texels = vec2( textureSize( normalMap, 0 ) );
 		float perPx = 0.5 * ( length( ddx * texels ) + length( ddy * texels ) );
-		fishEdgeDist = texture2D( normalMap, vNormalMapUv ).a * ${SDF_MAX.toFixed(1)} / max( perPx, 1e-6 );
-		vec2 g = vec2( texture2D( normalMap, vNormalMapUv + 2.0 * ddx ).a - texture2D( normalMap, vNormalMapUv - 2.0 * ddx ).a,
-			texture2D( normalMap, vNormalMapUv + 2.0 * ddy ).a - texture2D( normalMap, vNormalMapUv - 2.0 * ddy ).a );
+		// The map is the regular atlas's size, also under a sharp frame: magnified, one of its texels covers several
+		// screen pixels, and the distance field (made from her pixel outline) carries that outline's stairs into the
+		// rim. So the slope is taken across at least 1.5 texels (not just 2 screen pixels: inside one texel it only
+		// follows the bilinear facets, and the rim's brightness, from the way out, flickers along it), and the
+		// distance is the average of the five taps, which irons the stairs out of the band's inner edge.
+		vec2 sx = ddx * max( 2.0, 1.5 / max( perPx, 1e-6 ) ), sy = ddy * max( 2.0, 1.5 / max( perPx, 1e-6 ) );
+		float a0 = texture2D( normalMap, vNormalMapUv ).a;
+		float ax1 = texture2D( normalMap, vNormalMapUv + sx ).a, ax0 = texture2D( normalMap, vNormalMapUv - sx ).a;
+		float ay1 = texture2D( normalMap, vNormalMapUv + sy ).a, ay0 = texture2D( normalMap, vNormalMapUv - sy ).a;
+		fishEdgeDist = ( 2.0 * a0 + ax1 + ax0 + ay1 + ay0 ) / 6.0 * ${SDF_MAX.toFixed(1)} / max( perPx, 1e-6 );
+		vec2 g = vec2( ax1 - ax0, ay1 - ay0 );
 		fishEdgeDir = length( g ) > 1e-5 ? - normalize( g ) : vec2( 0.0 );
 	}
 	float fishCel = uFishToon * uFishStep * uFishCel;
