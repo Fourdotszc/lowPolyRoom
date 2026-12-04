@@ -482,8 +482,8 @@ renderer.setAnimationLoop(() => {
 });
 
 /**
- * Adaptive resolution: if the GPU cannot hold ~45 fps, render at a lower pixel ratio; once it runs fast again for a
- * while (GOOD_WINDOWS windows of 90 frames above ~55 fps), back up a step, up to the pixel ratio it started with.
+ * Adaptive resolution: if the GPU cannot hold ~40 fps, render at a lower pixel ratio; once it runs fast again for a
+ * while (GOOD_WINDOWS windows of 90 frames above ~50 fps), back up a step, up to the pixel ratio it started with.
  * Without the way back, one slow spell (the window in the background, the browser holding it to 30 fps) left it
  * blurry and jagged for good. The step that was too slow is not tried again for RETRY_MS, twice as long after each
  * time it proves too slow again, so a GPU just short of it doesn't seesaw.
@@ -500,13 +500,13 @@ function adaptResolution(raw) {
   const avg = quality.sum / quality.n;
   quality.sum = 0; quality.n = 0;
   const pr = renderer.getPixelRatio(), now = performance.now();
-  if (avg > 1 / 45 && pr > quality.min) {
+  if (avg > 1 / 40 && pr > quality.min) {
     setPixelRatio(Math.max(quality.min, pr - 0.25));
     quality.retry = pr === quality.failedPr ? quality.retry * 2 : RETRY_MS;
     Object.assign(quality, { good: 0, failedPr: pr, failedAt: now });
     return;
   }
-  quality.good = avg < 1 / 55 ? quality.good + 1 : 0;
+  quality.good = avg < 1 / 50 ? quality.good + 1 : 0;
   if (quality.good < GOOD_WINDOWS || pr >= quality.max) return;
   const next = Math.min(quality.max, pr + 0.25);
   if (next < quality.failedPr || now - quality.failedAt > quality.retry) { setPixelRatio(next); quality.good = 0; }
