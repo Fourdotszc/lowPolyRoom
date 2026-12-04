@@ -36,7 +36,9 @@ npm run dev
 - 点击台灯、落地灯、床头灯、灯笼可以开关
 - 底部按钮：四个场景、下雨、景深、辉光、雾、卡通渲染、调色台
 
-`npm run build` 会在 `web/dist` 生成可部署的静态文件。
+`npm run build` 会在 `web/dist` 生成可部署的静态文件（只给脚本用的图集不会打包进去，见 `web/vite.config.js`）。
+推送到 `main` 后会自动发布到 GitHub Pages（`.github/workflows/pages.yml`）。调色按钮只在开发时显示；
+在发布版网址后面加 `?desk` 也能打开。
 
 仓库约 340 MB（主要是贴图），克隆需要一点时间。
 

@@ -581,8 +581,11 @@ const gradePanel = createGradePanel({
     gradePass.flat = state.flat;
   },
 });
+// The desk is a tool for setting the grades, not part of the room: the published build leaves its button out
+// (add ?desk to the address to get it there anyway).
 const gradeButton = document.querySelector('#ui [data-panel="grade"]');
-gradeButton?.addEventListener('click', () => gradeButton.classList.toggle('on', gradePanel.toggle()));
+if (!import.meta.env.DEV && !new URLSearchParams(location.search).has('desk')) gradeButton?.remove();
+else gradeButton?.addEventListener('click', () => gradeButton.classList.toggle('on', gradePanel.toggle()));
 
 /** Switch the time of day / weather. */
 function setScene(name, instant = false) {

@@ -36,7 +36,9 @@ Then open <http://127.0.0.1:5173>. The model `web/public/room.glb` is in the rep
 - Click the desk lamp, floor lamp, bedside lamp or lantern to switch it
 - Buttons at the bottom: the four scenes, rain, depth of field, bloom, fog, toon rendering, the grading desk
 
-`npm run build` writes deployable static files to `web/dist`.
+`npm run build` writes deployable static files to `web/dist` (the atlases only the scripts use are left out, see
+`web/vite.config.js`). Pushing to `main` publishes it to GitHub Pages (`.github/workflows/pages.yml`). The grading desk
+button is only there in development; add `?desk` to the address to get it on the published site.
 
 The repository is about 340 MB (mostly textures), so cloning takes a moment.
 
