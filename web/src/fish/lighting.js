@@ -13,8 +13,10 @@ import { OUTDOOR_LIGHT_DISTANCE } from '../effects/toon.js';
  *    For each light the quad is turned to face the light while its shadow is drawn (a quad facing the camera would be
  *    seen edge-on by a light from the side and cast a thin line), but only above the bottom of her picture, which is
  *    laid on the floor: what is drawn there lies on the floor, so its shadow joins it (castShadows).
- *    The room's shadow maps are static (renderer.shadowMap.autoUpdate = false), so only the maps of the lights that
- *    actually reach her are redrawn, and only when she moved or her frame changed, at most UPDATE_HZ times a second.
+ *    The room's shadow maps are static (renderer.shadowMap.autoUpdate = false). Whenever they are drawn (a lamp
+ *    switched, the scene baked) they are drawn without her and a copy of each is kept: the room alone. When she moves
+ *    or her frame changes (at most UPDATE_HZ times a second), the maps of the lights that reach her get that copy back
+ *    and just her drawn into them: the room is not drawn again for her (it was every time, ~470k triangles a frame).
  */
 
 export const WRAP = 0.5;          // light wrap (how much of a lamp beside or behind her still reaches her)
@@ -292,36 +294,93 @@ export function castShadows({ renderer, sprite, lights, charHeight, uniforms }) 
   const inMap = new Set();             // lights whose shadow map currently has her drawn into it
   let wait = 0;
   let lastKey = '';
-  const restore = [];
+  const here = new THREE.Vector3();    // where she is (update), for the redraws inside the renderer's shadow pass
+
+  // A depth copy (blitFramebuffer). It leaves the draw framebuffer unbound behind three.js's back, which still thinks
+  // its own target is bound and would skip binding it again: whatever is drawn next would go to the screen. So the
+  // binding is dropped from its cache and the current target bound again.
+  const gl = renderer.getContext();
+  function copyDepth(from, to) {
+    const target = renderer.getRenderTarget(), face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
+    renderer.copyTextureToTexture(from, to);
+    renderer.state.bindFramebuffer(gl.FRAMEBUFFER, null);
+    renderer.setRenderTarget(target, face, level);
+  }
+
+  // the room alone, per light: a depth target like its shadow map, filled with a copy of it
+  const rooms = new Map();
+  function keepRoom(l) {
+    const map = l.shadow.map;
+    if (!map?.depthTexture) return;
+    let room = rooms.get(l);
+    if (!room || room.width !== map.width || room.height !== map.height) {
+      room?.dispose();
+      const dt = new THREE.DepthTexture(map.width, map.height, map.depthTexture.type);
+      dt.format = map.depthTexture.format;
+      room = new THREE.WebGLRenderTarget(map.width, map.height, { depthTexture: dt });
+      renderer.initRenderTarget(room);
+      rooms.set(l, room);
+    }
+    copyDepth(map.depthTexture, room.depthTexture);
+  }
+  // l's map: the room again, and her drawn into it (her shadow material, see above, with her current picture)
+  function drawHer(l, withHer) {
+    const room = rooms.get(l);
+    if (!room) return false;
+    copyDepth(room.depthTexture, l.shadow.map.depthTexture);
+    if (!withHer) return true;
+    const target = renderer.getRenderTarget(), autoClear = renderer.autoClear, mat = sprite.material;
+    depth.map = mat.map;
+    depth.alphaTest = mat.alphaTest;
+    depth.side = mat.side;
+    sprite.updateWorldMatrix(true, false);            // her group was moved this frame: its world matrix is not yet
+    sprite.material = depth;
+    renderer.autoClear = false;
+    renderer.setRenderTarget(l.shadow.map);
+    busy = true;
+    renderer.render(sprite, l.shadow.camera);
+    busy = false;
+    renderer.setRenderTarget(target);
+    renderer.autoClear = autoClear;
+    sprite.material = mat;
+    return true;
+  }
+
+  // The renderer's shadow pass: when it redraws the room's maps (somebody set shadowMap.needsUpdate), it draws them
+  // without her, keeps those as the room's, then she goes into the ones that reach her.
+  let busy = false;
+  const shadowMap = renderer.shadowMap, base = shadowMap.render;
+  shadowMap.render = function (shadowLights, scene, camera) {
+    if (busy || !(shadowMap.needsUpdate || shadowMap.autoUpdate)) return base.call(this, shadowLights, scene, camera);
+    const cast = sprite.castShadow;
+    sprite.castShadow = false;
+    base.call(this, shadowLights, scene, camera);
+    sprite.castShadow = cast;
+    inMap.clear();
+    for (const l of casters) {
+      keepRoom(l);
+      if (cast && reaches(l, here) && drawHer(l, true)) inMap.add(l);
+    }
+    lastKey = '';
+  };
 
   function update(dt, pos, frameKey) {
     floor.value = pos.y;
-    // put back the per-light flags changed for the previous frame's render
-    for (const l of restore) l.shadow.autoUpdate = true;
-    restore.length = 0;
-
+    here.copy(pos);
     wait -= dt;
+    if (renderer.shadowMap.needsUpdate || wait > 0) return;   // a full redraw this frame puts her in anyway
     const key = `${pos.x.toFixed(3)},${pos.z.toFixed(3)},${frameKey}`;
-    if (renderer.shadowMap.needsUpdate) {      // somebody else (a lamp switch, the scene bake) redraws every map this frame
-      for (const l of casters) inMap.add(l);    // ... and she gets drawn into all of them: erase her later where needed
-      return;
-    }
-    if (wait > 0) return;
-
-    const want = casters.filter((l) => reaches(l, pos));
-    // redraw: lights she is in (if she changed), and lights she just left (to erase her)
+    const want = casters.filter((l) => rooms.has(l) && reaches(l, pos));
+    // lights she is in (if she changed), and lights she just left (to erase her)
     const redraw = casters.filter((l) => (want.includes(l) && (key !== lastKey || !inMap.has(l))) || (!want.includes(l) && inMap.has(l)));
     if (!redraw.length) return;
     wait = 1 / UPDATE_HZ;
     lastKey = key;
-    for (const l of casters) {
-      if (redraw.includes(l)) continue;
-      l.shadow.autoUpdate = false;          // keep its map as it is
-      restore.push(l);
+    for (const l of redraw) {
+      const w = want.includes(l);
+      if (drawHer(l, w) && w) inMap.add(l); else inMap.delete(l);
     }
-    renderer.shadowMap.needsUpdate = true;
-    for (const l of redraw) { if (want.includes(l)) inMap.add(l); else inMap.delete(l); }
   }
 
-  return { update, debug: () => ({ casters: casters.map((l) => l.userData.key), inMap: [...inMap].map((l) => l.userData.key) }) };
+  return { update, debug: () => ({ casters: casters.map((l) => l.userData.key), inMap: [...inMap].map((l) => l.userData.key), rooms: rooms.size }) };
 }
