@@ -42,7 +42,7 @@ export const SHAPE = 2.5;
 // same look near and far); ref: the r that gives ~2/3 of that; floor: light (three.js units) added to the sum, so a
 // dim room gives narrower bands; sharp: exponent of the reflection lobe
 // (higher = only lamps further behind her).
-export const RIM = { sheen: 1.25, width: 0.03, ref: 0.15, floor: 0.5, sharp: 4 };
+export const RIM = { sheen: 1.1, width: 0.03, ref: 0.15, floor: 0.5, sharp: 4 };
 const SDF_MAX = 16;   // the normal map's alpha: distance inside her outline / this, in its pixels (fish_normals.py)
 // her two-tone look in toon mode (clips with a normal map): lit where the normal leans towards the key light, measured
 // against a flat sprite: (N - N_flat)·key > edge (soft: half the width of the transition). A flat part of her is right
