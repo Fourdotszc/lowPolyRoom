@@ -129,14 +129,18 @@ export class DofPass extends Pass {
         // The line gets thinner with distance: full width up to uOutlineNear metres, then in proportion to 1 / distance
         // (like a line of fixed size in the scene), down to uOutlineMin of the width. A line cannot be drawn thinner
         // than one screen pixel, so beyond that point it fades instead.
+        // The neighbours are read whole pixels away: the depth can only be read pixel by pixel (no filtering), so an
+        // offset of a fraction of a pixel lands now on one pixel, now on the next along a line, and the line came out
+        // dashed. So the width goes in whole screen pixels (3, 2, 1 ... then it fades).
         float edge(vec2 uv) {
-          vec2 o = uPixel * uOutlineWidth;
+          vec2 one = uPixel * uMinWidth;                                     // one screen pixel
+          vec2 o = one * max(1.0, floor(uOutlineWidth / uMinWidth + 0.5));
           float zc = dist(uv);
           // the line belongs to the nearest surface around this pixel: that one's distance sets the width
           float zn = min(zc, min(min(dist(uv - vec2(o.x, 0.0)), dist(uv + vec2(o.x, 0.0))), min(dist(uv - vec2(0.0, o.y)), dist(uv + vec2(0.0, o.y)))));
           float w = uOutlineWidth * clamp(uOutlineNear / zn, uOutlineMin, 1.0);
           float fade = min(1.0, w / uMinWidth);
-          o = uPixel * max(w, uMinWidth);
+          o = one * max(1.0, floor(w / uMinWidth + 0.5));
           float c = 1.0 / zc;
           float h = 1.0 / dist(uv - vec2(o.x, 0.0)) + 1.0 / dist(uv + vec2(o.x, 0.0)) - 2.0 * c;
           float v = 1.0 / dist(uv - vec2(0.0, o.y)) + 1.0 / dist(uv + vec2(0.0, o.y)) - 2.0 * c;

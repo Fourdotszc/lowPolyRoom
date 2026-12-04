@@ -13,8 +13,10 @@ import { OUTDOOR_LIGHT_DISTANCE } from '../effects/toon.js';
  *    For each light the quad is turned to face the light while its shadow is drawn (a quad facing the camera would be
  *    seen edge-on by a light from the side and cast a thin line), but only above the bottom of her picture, which is
  *    laid on the floor: what is drawn there lies on the floor, so its shadow joins it (castShadows).
- *    The room's shadow maps are static (renderer.shadowMap.autoUpdate = false), so only the maps of the lights that
- *    actually reach her are redrawn, and only when she moved or her frame changed, at most UPDATE_HZ times a second.
+ *    The room's shadow maps are static (renderer.shadowMap.autoUpdate = false). Whenever they are drawn (a lamp
+ *    switched, the scene baked) they are drawn without her and a copy of each is kept: the room alone. When she moves
+ *    or her frame changes (at most UPDATE_HZ times a second), the maps of the lights that reach her get that copy back
+ *    and just her drawn into them: the room is not drawn again for her (it was every time, ~470k triangles a frame).
  */
 
 export const WRAP = 0.5;          // light wrap (how much of a lamp beside or behind her still reaches her)
@@ -35,12 +37,12 @@ export const SHAPE = 2.5;
 // scripts/fish_normals.py; clips without a normal map of their own get a flat one for this).
 // Each lamp's band is as wide as its rim is bright against all the light on her: a lamp that dominates from behind a
 // broad, even band, a fill light or a faint one a hairline, and in a dim room every band narrower
-// (width = RIM.width x (1 - e^(-r / ref)), r = rim brightness / (light on her + floor)), with a crisp inner edge.
-// sheen: x that reflection (1 = physical); width: the widest band, as a fraction of her standing height on screen (the
+// (width = RIM.width x (1 - e^(-r / ref)), r = rim brightness / (light on her + floor)), its inner edge a little soft.
+// sheen: x that reflection (1 = physical; a bit more, as her soft edge blends the brightest, outermost pixels into the room); width: the widest band, as a fraction of her standing height on screen (the
 // same look near and far); ref: the r that gives ~2/3 of that; floor: light (three.js units) added to the sum, so a
 // dim room gives narrower bands; sharp: exponent of the reflection lobe
 // (higher = only lamps further behind her).
-export const RIM = { sheen: 1, width: 0.03, ref: 0.15, floor: 0.5, sharp: 4 };
+export const RIM = { sheen: 1.1, width: 0.03, ref: 0.15, floor: 0.5, sharp: 4 };
 const SDF_MAX = 16;   // the normal map's alpha: distance inside her outline / this, in its pixels (fish_normals.py)
 // her two-tone look in toon mode (clips with a normal map): lit where the normal leans towards the key light, measured
 // against a flat sprite: (N - N_flat)·key > edge (soft: half the width of the transition). A flat part of her is right
@@ -109,7 +111,10 @@ export function wrapLighting(material, { outdoor = { value: 0 } } = {}) {
 	vec3 fishSheen = directLight.color * fishEdgeNL * uFishRim.x * ( uFishRim.z + 2.0 ) / ( 2.0 * PI ) * pow( fishNH, uFishRim.z );
 	float fishR = dot( fishSheen, vec3( 0.2126, 0.7152, 0.0722 ) ) / ( uFishLightSum + uFishRimFloor );
 	float fishW = uFishRim.y * ( 1.0 - exp( - fishR / uFishRimRef ) );
-	float fishIn = 1.0 - smoothstep( fishW - 0.5, fishW + 0.5, fishEdgeDist );
+	// the band's inner edge: a little soft (15% of its width, at least half a pixel), mostly beyond fishW, so the band
+	// is as wide and bright as with a crisp edge (a softer one looked smudged and dimmer)
+	float fishSoft = max( 0.5, 0.15 * fishW );
+	float fishIn = 1.0 - smoothstep( fishW - 0.5 * fishSoft, fishW + 1.5 * fishSoft, fishEdgeDist );
 	// ... and inside the band: at least the sideways surface's diffuse light, plus the sheen
 	dotNL = max( dotNL, fishIn * fishEdgeNL );
 	reflectedLight.directSpecular += fishSheen * fishIn;`,
@@ -148,9 +153,17 @@ ${chunk}`],
 		vec2 ddx = dFdx( vNormalMapUv ), ddy = dFdy( vNormalMapUv );
 		vec2 texels = vec2( textureSize( normalMap, 0 ) );
 		float perPx = 0.5 * ( length( ddx * texels ) + length( ddy * texels ) );
-		fishEdgeDist = texture2D( normalMap, vNormalMapUv ).a * ${SDF_MAX.toFixed(1)} / max( perPx, 1e-6 );
-		vec2 g = vec2( texture2D( normalMap, vNormalMapUv + 2.0 * ddx ).a - texture2D( normalMap, vNormalMapUv - 2.0 * ddx ).a,
-			texture2D( normalMap, vNormalMapUv + 2.0 * ddy ).a - texture2D( normalMap, vNormalMapUv - 2.0 * ddy ).a );
+		// The map is the regular atlas's size, also under a sharp frame: magnified, one of its texels covers several
+		// screen pixels, and the distance field (made from her pixel outline) carries that outline's stairs into the
+		// rim. So the slope is taken across at least 1.5 texels (not just 2 screen pixels: inside one texel it only
+		// follows the bilinear facets, and the rim's brightness, from the way out, flickers along it), and the
+		// distance is the average of the five taps, which irons the stairs out of the band's inner edge.
+		vec2 sx = ddx * max( 2.0, 1.5 / max( perPx, 1e-6 ) ), sy = ddy * max( 2.0, 1.5 / max( perPx, 1e-6 ) );
+		float a0 = texture2D( normalMap, vNormalMapUv ).a;
+		float ax1 = texture2D( normalMap, vNormalMapUv + sx ).a, ax0 = texture2D( normalMap, vNormalMapUv - sx ).a;
+		float ay1 = texture2D( normalMap, vNormalMapUv + sy ).a, ay0 = texture2D( normalMap, vNormalMapUv - sy ).a;
+		fishEdgeDist = ( 2.0 * a0 + ax1 + ax0 + ay1 + ay0 ) / 6.0 * ${SDF_MAX.toFixed(1)} / max( perPx, 1e-6 );
+		vec2 g = vec2( ax1 - ax0, ay1 - ay0 );
 		fishEdgeDir = length( g ) > 1e-5 ? - normalize( g ) : vec2( 0.0 );
 	}
 	float fishCel = uFishToon * uFishStep * uFishCel;
@@ -292,36 +305,93 @@ export function castShadows({ renderer, sprite, lights, charHeight, uniforms }) 
   const inMap = new Set();             // lights whose shadow map currently has her drawn into it
   let wait = 0;
   let lastKey = '';
-  const restore = [];
+  const here = new THREE.Vector3();    // where she is (update), for the redraws inside the renderer's shadow pass
+
+  // A depth copy (blitFramebuffer). It leaves the draw framebuffer unbound behind three.js's back, which still thinks
+  // its own target is bound and would skip binding it again: whatever is drawn next would go to the screen. So the
+  // binding is dropped from its cache and the current target bound again.
+  const gl = renderer.getContext();
+  function copyDepth(from, to) {
+    const target = renderer.getRenderTarget(), face = renderer.getActiveCubeFace(), level = renderer.getActiveMipmapLevel();
+    renderer.copyTextureToTexture(from, to);
+    renderer.state.bindFramebuffer(gl.FRAMEBUFFER, null);
+    renderer.setRenderTarget(target, face, level);
+  }
+
+  // the room alone, per light: a depth target like its shadow map, filled with a copy of it
+  const rooms = new Map();
+  function keepRoom(l) {
+    const map = l.shadow.map;
+    if (!map?.depthTexture) return;
+    let room = rooms.get(l);
+    if (!room || room.width !== map.width || room.height !== map.height) {
+      room?.dispose();
+      const dt = new THREE.DepthTexture(map.width, map.height, map.depthTexture.type);
+      dt.format = map.depthTexture.format;
+      room = new THREE.WebGLRenderTarget(map.width, map.height, { depthTexture: dt });
+      renderer.initRenderTarget(room);
+      rooms.set(l, room);
+    }
+    copyDepth(map.depthTexture, room.depthTexture);
+  }
+  // l's map: the room again, and her drawn into it (her shadow material, see above, with her current picture)
+  function drawHer(l, withHer) {
+    const room = rooms.get(l);
+    if (!room) return false;
+    copyDepth(room.depthTexture, l.shadow.map.depthTexture);
+    if (!withHer) return true;
+    const target = renderer.getRenderTarget(), autoClear = renderer.autoClear, mat = sprite.material;
+    depth.map = mat.map;
+    depth.alphaTest = 0.5;                            // her outline, not the soft edge of her picture (fish.js)
+    depth.side = mat.side;
+    sprite.updateWorldMatrix(true, false);            // her group was moved this frame: its world matrix is not yet
+    sprite.material = depth;
+    renderer.autoClear = false;
+    renderer.setRenderTarget(l.shadow.map);
+    busy = true;
+    renderer.render(sprite, l.shadow.camera);
+    busy = false;
+    renderer.setRenderTarget(target);
+    renderer.autoClear = autoClear;
+    sprite.material = mat;
+    return true;
+  }
+
+  // The renderer's shadow pass: when it redraws the room's maps (somebody set shadowMap.needsUpdate), it draws them
+  // without her, keeps those as the room's, then she goes into the ones that reach her.
+  let busy = false;
+  const shadowMap = renderer.shadowMap, base = shadowMap.render;
+  shadowMap.render = function (shadowLights, scene, camera) {
+    if (busy || !(shadowMap.needsUpdate || shadowMap.autoUpdate)) return base.call(this, shadowLights, scene, camera);
+    const cast = sprite.castShadow;
+    sprite.castShadow = false;
+    base.call(this, shadowLights, scene, camera);
+    sprite.castShadow = cast;
+    inMap.clear();
+    for (const l of casters) {
+      keepRoom(l);
+      if (cast && reaches(l, here) && drawHer(l, true)) inMap.add(l);
+    }
+    lastKey = '';
+  };
 
   function update(dt, pos, frameKey) {
     floor.value = pos.y;
-    // put back the per-light flags changed for the previous frame's render
-    for (const l of restore) l.shadow.autoUpdate = true;
-    restore.length = 0;
-
+    here.copy(pos);
     wait -= dt;
+    if (renderer.shadowMap.needsUpdate || wait > 0) return;   // a full redraw this frame puts her in anyway
     const key = `${pos.x.toFixed(3)},${pos.z.toFixed(3)},${frameKey}`;
-    if (renderer.shadowMap.needsUpdate) {      // somebody else (a lamp switch, the scene bake) redraws every map this frame
-      for (const l of casters) inMap.add(l);    // ... and she gets drawn into all of them: erase her later where needed
-      return;
-    }
-    if (wait > 0) return;
-
-    const want = casters.filter((l) => reaches(l, pos));
-    // redraw: lights she is in (if she changed), and lights she just left (to erase her)
+    const want = casters.filter((l) => rooms.has(l) && reaches(l, pos));
+    // lights she is in (if she changed), and lights she just left (to erase her)
     const redraw = casters.filter((l) => (want.includes(l) && (key !== lastKey || !inMap.has(l))) || (!want.includes(l) && inMap.has(l)));
     if (!redraw.length) return;
     wait = 1 / UPDATE_HZ;
     lastKey = key;
-    for (const l of casters) {
-      if (redraw.includes(l)) continue;
-      l.shadow.autoUpdate = false;          // keep its map as it is
-      restore.push(l);
+    for (const l of redraw) {
+      const w = want.includes(l);
+      if (drawHer(l, w) && w) inMap.add(l); else inMap.delete(l);
     }
-    renderer.shadowMap.needsUpdate = true;
-    for (const l of redraw) { if (want.includes(l)) inMap.add(l); else inMap.delete(l); }
   }
 
-  return { update, debug: () => ({ casters: casters.map((l) => l.userData.key), inMap: [...inMap].map((l) => l.userData.key) }) };
+  return { update, debug: () => ({ casters: casters.map((l) => l.userData.key), inMap: [...inMap].map((l) => l.userData.key), rooms: rooms.size }) };
 }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -16,6 +17,7 @@ import { createToon, OUTDOOR_LIGHT_DISTANCE } from './effects/toon.js';
 import { GradePass, GRADE_DEFAULT, cubeFile } from './effects/grade.js';
 import { createGradePanel } from './ui/gradePanel.js';
 import { createFish } from './fish/fish.js';
+import { mergeStatic } from './effects/merge.js';
 
 // ------------------------------------------------------------------------------------------
 // renderer, scene, camera
@@ -275,6 +277,22 @@ function refreshLampGlow() {
   }
 }
 
+/**
+ * Static meshes sharing a material become one (effects/merge.js): about half the draw calls. Kept as they are: what
+ * is shown / hidden as a whole (outside, the walls the camera looks through), the lamps (own materials, clicked),
+ * the swimming fish, see-through things, and what she sits on or is drawn against one by one (fish.js SEATS).
+ */
+const KEEP_OWN = /^(Wall_Front_Upper|Wall_Right_Upper|Ceiling|Ceiling_Cornice|Fish_\d+|Bed_|Knit_Throw|Whale_Plush|Armchair|Desk_Chair)/;
+function mergeRoom() {
+  const outsideSet = new Set(OUTSIDE);
+  const made = mergeStatic(world, (o) => {
+    const top = topOf(o, world).name;
+    return outsideSet.has(top) || KEEP_OWN.test(top) || o.userData.lamp || dof.hidden.includes(o);
+  });
+  renderer.shadowMap.needsUpdate = true;          // the maps were drawn with the originals
+  console.info(`[merge] ${made.reduce((n, m) => n + m.userData.merged.length, 0)} meshes into ${made.length}`);
+}
+
 /** Click: a lamp toggles its light. (The focus of the depth of field is fixed, see VIEWS.webcam.dof.) */
 function setupClicks() {
   const ray = new THREE.Raycaster();
@@ -312,7 +330,9 @@ const loadTexture = (url) => new Promise((resolve) => {
 // ------------------------------------------------------------------------------------------
 const bar = document.querySelector('#bar > div');
 const base = import.meta.env.BASE_URL;
-const gltfPromise = new Promise((resolve, reject) => new GLTFLoader().load(`${base}room.glb`, resolve,
+// room.glb's geometry is Draco-compressed (scripts/build_room.py): the decoder lives in public/draco
+const draco = new DRACOLoader().setDecoderPath(`${base}draco/`);
+const gltfPromise = new Promise((resolve, reject) => new GLTFLoader().setDRACOLoader(draco).load(`${base}room.glb`, resolve,
   (e) => { if (e.total) bar.style.width = `${Math.round((e.loaded / e.total) * 100)}%`; }, reject));
 
 Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base}sky_dusk.jpg`)]).then(([gltf, dayMap, duskMap]) => {
@@ -361,7 +381,8 @@ Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base
   setupClicks();
   createFish({ scene, camera, renderer, world, dof, lights, outsideNames: OUTSIDE, base, outdoorIndoors: shared.outdoorIndoors, rig })
     .then((fish) => updaters.push(fish.update))
-    .catch((err) => console.error('fish:', err));
+    .catch((err) => console.error('fish:', err))
+    .finally(mergeRoom);            // after she has measured the room by its own meshes (floor, seats, armrests)
 
   // the only viewpoint is the physical webcam on the desk: sit just in front of its lens and look at the chair
   const webcam = byName('Webcam');
@@ -461,19 +482,34 @@ renderer.setAnimationLoop(() => {
 });
 
 /**
- * Adaptive resolution: if the GPU cannot hold ~45 fps, render at a lower pixel ratio.
- * Frames longer than 100 ms are ignored: that is the browser throttling a hidden tab, not a slow GPU.
+ * Adaptive resolution: if the GPU cannot hold ~40 fps, render at a lower pixel ratio; once it runs fast again for a
+ * while (GOOD_WINDOWS windows of 90 frames above ~50 fps), back up a step, up to the pixel ratio it started with.
+ * Without the way back, one slow spell (the window in the background, the browser holding it to 30 fps) left it
+ * blurry and jagged for good. The step that was too slow is not tried again for RETRY_MS, twice as long after each
+ * time it proves too slow again, so a GPU just short of it doesn't seesaw.
+ * Frames longer than 100 ms, and any while the page is hidden, are ignored: that is the browser throttling it, not
+ * a slow GPU.
  */
-const quality = { sum: 0, n: 0, min: 1.0, cooldown: 0 };
+const GOOD_WINDOWS = 4, RETRY_MS = 60000;
+const quality = { sum: 0, n: 0, min: 1.0, max: renderer.getPixelRatio(), cooldown: 0, good: 0, failedPr: Infinity, failedAt: 0, retry: RETRY_MS };
 function adaptResolution(raw) {
-  if (!world || raw > 0.1) return;
+  if (!world || raw > 0.1 || document.visibilityState !== 'visible') return;
   if (quality.cooldown > 0) { quality.cooldown--; return; }
   quality.sum += raw; quality.n++;
   if (quality.n < 90) return;
   const avg = quality.sum / quality.n;
   quality.sum = 0; quality.n = 0;
-  const pr = renderer.getPixelRatio();
-  if (avg > 1 / 45 && pr > quality.min) setPixelRatio(Math.max(quality.min, pr - 0.25));
+  const pr = renderer.getPixelRatio(), now = performance.now();
+  if (avg > 1 / 40 && pr > quality.min) {
+    setPixelRatio(Math.max(quality.min, pr - 0.25));
+    quality.retry = pr === quality.failedPr ? quality.retry * 2 : RETRY_MS;
+    Object.assign(quality, { good: 0, failedPr: pr, failedAt: now });
+    return;
+  }
+  quality.good = avg < 1 / 50 ? quality.good + 1 : 0;
+  if (quality.good < GOOD_WINDOWS || pr >= quality.max) return;
+  const next = Math.min(quality.max, pr + 0.25);
+  if (next < quality.failedPr || now - quality.failedAt > quality.retry) { setPixelRatio(next); quality.good = 0; }
 }
 
 function setPixelRatio(pr) {
