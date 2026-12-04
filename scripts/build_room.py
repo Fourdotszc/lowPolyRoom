@@ -2237,14 +2237,58 @@ except Exception as e:
     print("[pack]", e)
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(ROOT, "room.blend"))
 
+# ---------------- room.glb is for the web viewer: lighter than room.blend ----------------
+# The soft cloth meshes are dense grids (folds, knit stitches, tufts): half their triangles are hardly missed once
+# shaded, so they are decimated for the export only. Textures: normal and ORM maps at most WEB_DETAIL_MAX px (their
+# detail is fine-grained and seen from a few metres), colour maps at most WEB_COLOUR_MAX except the big surfaces
+# (WEB_COLOUR_FULL); every 2048 px texture costs the browser ~21 MB of video memory. Geometry is Draco-compressed and
+# the images WebP (web/src/main.js decodes both). room.blend keeps everything at full quality.
+WEB_DECIMATE = {"Knit_Throw": 0.5, "Bed_Duvet": 0.5, "Desk_Chair_Cushions": 0.5, "Armchair": 0.5}
+WEB_DETAIL_MAX, WEB_COLOUR_MAX = 1024, 1024
+WEB_COLOUR_FULL = ("floor_wood", "wall_wood", "desk_wood", "curtain_whale", "sky_night", "book_spines")
+
+
+@contextmanager
+def web_export():
+    mods = []
+    for name, ratio in WEB_DECIMATE.items():
+        ob = bpy.data.objects.get(name)
+        if ob and ob.type == "MESH":
+            m = ob.modifiers.new("Web_Decimate", "DECIMATE")
+            m.ratio = ratio
+            mods.append((ob, m))
+    scaled = []
+    for img in bpy.data.images:
+        w, h = img.size
+        if not w or not h:
+            continue
+        stem = os.path.splitext(img.name)[0]
+        detail = stem.endswith("_n") or stem.endswith("_orm")
+        cap = WEB_DETAIL_MAX if detail else (None if stem in WEB_COLOUR_FULL else WEB_COLOUR_MAX)
+        if cap and max(w, h) > cap:
+            k = cap / max(w, h)
+            img.scale(max(1, round(w * k)), max(1, round(h * k)))
+            scaled.append(img)
+    print(f"[web] decimated {len(mods)} meshes, scaled {len(scaled)} images")
+    try:
+        yield
+    finally:
+        for ob, m in mods:
+            ob.modifiers.remove(m)
+        for img in scaled:
+            img.reload()                      # back to the packed full-size pixels (for the renders below)
+
+
 if "--no-export" not in ARGS:
     fogv = bpy.data.objects.get("Atmosphere")
     if fogv:
         C.out.objects.unlink(fogv)                 # a volume cannot be represented in glTF
     try:
-        bpy.ops.export_scene.gltf(filepath=os.path.join(ROOT, "room.glb"), export_format="GLB",
-                                  use_visible=False, export_apply=True, export_cameras=True, export_lights=True,
-                                  export_image_format="JPEG", export_jpeg_quality=88)
+        with web_export():
+            bpy.ops.export_scene.gltf(filepath=os.path.join(ROOT, "room.glb"), export_format="GLB",
+                                      use_visible=False, export_apply=True, export_cameras=True, export_lights=True,
+                                      export_image_format="WEBP", export_image_quality=85,
+                                      export_draco_mesh_compression_enable=True, export_draco_mesh_compression_level=6)
         print("[export] room.glb")
     except Exception as e:
         print("[export] failed:", e)

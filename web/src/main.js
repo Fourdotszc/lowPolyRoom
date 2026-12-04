@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -312,7 +313,9 @@ const loadTexture = (url) => new Promise((resolve) => {
 // ------------------------------------------------------------------------------------------
 const bar = document.querySelector('#bar > div');
 const base = import.meta.env.BASE_URL;
-const gltfPromise = new Promise((resolve, reject) => new GLTFLoader().load(`${base}room.glb`, resolve,
+// room.glb's geometry is Draco-compressed (scripts/build_room.py): the decoder lives in public/draco
+const draco = new DRACOLoader().setDecoderPath(`${base}draco/`);
+const gltfPromise = new Promise((resolve, reject) => new GLTFLoader().setDRACOLoader(draco).load(`${base}room.glb`, resolve,
   (e) => { if (e.total) bar.style.width = `${Math.round((e.loaded / e.total) * 100)}%`; }, reject));
 
 Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base}sky_dusk.jpg`)]).then(([gltf, dayMap, duskMap]) => {
