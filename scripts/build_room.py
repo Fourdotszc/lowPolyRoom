@@ -130,8 +130,8 @@ class M:
     aq_bg = pbr("Aquarium_Backdrop", "#2f8cff", tex="aquarium_bg.png", emit=1.0, clamp=True, rough=0.5)
     # --- flat-colour PBR (scalar roughness / metallic, shared detail normal maps) ---
     wood_dark = pbr("Wood_Dark", "#5a2f38", nrm="furniture_wood_n.png", rough=0.42, nstr=0.6)
-    ceiling = pbr("Ceiling_Plaster", "#7b4f8f", tex="ceiling_plaster.png", nrm="ceiling_plaster_n.png",
-                  orm="ceiling_plaster_orm.png")
+    # boarded ceiling in the same wood as the walls (its own material, so the two can be told apart later)
+    ceiling = pbr("Ceiling_Wood", "#7a4250", tex="wall_wood.png", nrm="wall_wood_n.png", orm="wall_wood_orm.png")
     cream = pbr("Cream_Fabric", "#f3e2d3", rough=0.9, **FAB)
     yarn = pbr("Knit_Yarn", "#f5dfd0", rough=0.95, **FUZ)
     fringe = pbr("Fringe_Lavender", "#d2c2f0", rough=0.9, **FAB)
@@ -235,7 +235,11 @@ def build_room():
     mb.bx(M.wood_dark, (0, W), (0, 0.03), (2.47, 2.53), bevel=0.006)
     mb.done(C.cut)
     mb = MB("Ceiling", wn=False)
-    mb.bx(M.ceiling, (-T, W + T), (-T, D + T), (H, H + 0.1), uv=2.4)
+    mb.bx(M.ceiling, (-T, W + T), (-T, D + T), (H, H + 0.1), uv=wuv)       # boards run from the front wall to the back
+    nb, bw, bh = 4, 0.13, 0.13                                              # exposed beams across them, from window wall to bookshelf wall
+    for i in range(nb):
+        y = D * (i + 0.5) / nb
+        mb.bx(M.wood_dark, (0, W), (y - bw / 2, y + bw / 2), (H - bh, H + 0.01), bevel=0.014, seg=3)
     mb.done(C.cut)
     mb = MB("Ceiling_Cornice")
     cs = 0.07
@@ -494,33 +498,62 @@ def build_bed():
         mb.cushion(M.plaid, 0.50, 0.66, 0.24, (0, 0, 0), rot=(0, R(tilt), 0), p=2.8, pinch=0.06, uv=0.55, res=24)
         mb.done(C.furn, loc=(ox - 0.79, oy + py, 0.735 + 0.03 * i), rotz=R(rz_))
 
-    # ---------------- duvet: one draped cloth (top + skirt over the front and foot sides) ----------------
-    zt, r = 0.605, 0.07
-    xh, X1, Y0, yb = -0.50, lx - 0.02, -ly + 0.03, ly - 0.05
-    tx0, tx1 = 0.15, 0.77                    # span of the knit throw: keep the duvet smooth underneath it
+    # ---------------- duvet: a thick, soft comforter (billowy top + plump edge + skirt over the front and foot sides) ----------------
+    zt, r = 0.615, 0.11                       # height of the top, radius of the plump edge where it rolls over the mattress
+    xh, X1, Y0, yb = -0.50, lx - 0.05, -ly + 0.06, ly - 0.05
+    tx0, tx1 = 0.15, 0.77                    # span of the knit throw: it presses the duvet flat underneath
     tile = 0.9
+    plush_xy, plush_dir = (-0.02, 0.12), (math.sin(R(62)), math.cos(R(62)))   # where the whale lies, and its long axis
+    # soft wrinkles on the top: (x0, y0, x1, y1, height, half width); negative height = a shallow valley
+    creases = ((-0.44, -0.50, 0.02, -0.68, 0.019, 0.035), (-0.42, -0.20, -0.10, -0.52, 0.016, 0.040),
+               (-0.30, -0.02, 0.10, -0.30, -0.013, 0.050), (-0.45, 0.42, -0.15, 0.62, 0.014, 0.040),
+               (-0.36, -0.36, -0.20, -0.70, -0.011, 0.045),
+               (0.82, -0.55, 1.01, -0.05, 0.019, 0.040), (0.80, 0.10, 1.00, 0.50, 0.016, 0.040),
+               (0.88, -0.20, 1.01, 0.25, -0.012, 0.050))
 
-    def bump(x, y):
-        return 0.008 * math.sin(3.1 * x + 1.0) * math.cos(2.9 * y + 0.5) + 0.004 * math.sin(8.3 * x + 2.1 * y)
-
-    def head(x):                              # folded-back roll at the head edge of the duvet
-        t = x - xh
-        return 0.04 * math.exp(-((t - 0.065) / 0.045) ** 2) - 0.075 * max(0.0, 1 - t / 0.03)
+    def crown(y):                             # the filling piles up toward the middle of the bed
+        return 0.03 * (1 - ((2 * y - Y0 - yb) / (yb - Y0)) ** 2)
 
     def smooth(a, b, v):
         t = min(1.0, max(0.0, (v - a) / (b - a)))
         return t * t * (3 - 2 * t)
 
+    def free(x):                              # 0 under the knit throw, 1 where the duvet is free to puff up
+        return 1.0 - smooth(tx0 - 0.08, tx0 + 0.02, x) * (1.0 - smooth(tx1 - 0.02, tx1 + 0.08, x))
+
+    def crease(x, y, x0, y0, x1, y1, amp, w):
+        dx, dy = x1 - x0, y1 - y0
+        t = min(1.0, max(0.0, ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy)))
+        d2 = (x - x0 - t * dx) ** 2 + (y - y0 - t * dy) ** 2
+        return amp * math.sin(math.pi * t) ** 0.8 * math.exp(-d2 / (w * w))
+
+    def puff(x, y):                           # how far the top rises above / sinks below zt
+        b = (0.024 * math.sin(2.3 * x + 0.7) * math.cos(2.7 * y + 0.4) + 0.015 * math.sin(4.9 * x - 3.3 * y + 1.3) +
+             0.007 * math.sin(9.7 * x + 6.1 * y + 0.5))                       # big lazy billows of the filling
+        b += sum(crease(x, y, *c) for c in creases)
+        # the plush sinks in a little and pushes up a soft rim around itself
+        px, py = x - plush_xy[0], y - plush_xy[1]
+        q = math.hypot((px * plush_dir[0] + py * plush_dir[1]) / 0.30, (py * plush_dir[0] - px * plush_dir[1]) / 0.21)
+        g = math.exp(-q * q)
+        b = b * (1 - 0.85 * g) - 0.022 * g + 0.012 * math.exp(-((q - 1.35) / 0.35) ** 2)
+        # the throw presses a flat band into the duvet, which bulges up on both sides of it
+        fr = free(x)
+        side = math.exp(-((x - (tx0 - 0.07)) / 0.05) ** 2) + math.exp(-((x - (tx1 + 0.07)) / 0.05) ** 2)
+        return b * fr - 0.004 * (1 - fr) + 0.012 * side + crown(y)
+
+    def head(x):                              # folded-back roll at the head edge of the duvet
+        t = x - xh
+        return 0.06 * math.exp(-((t - 0.09) / 0.07) ** 2) - 0.085 * max(0.0, 1 - t / 0.03)
+
     mb = MB("Bed_Duvet", sharp=80, wn=False)
-    nxg, nyg = 60, 44
+    nxg, nyg = 96, 72
     P, UV = [], []
     for j in range(nyg + 1):
         y = Y0 + (yb - Y0) * j / nyg
         pr, ur = [], []
         for i in range(nxg + 1):
             x = xh + (X1 - xh) * i / nxg
-            edge = max(0.0, min(1.0, (y - Y0) / 0.08, (X1 - x) / 0.08))
-            pr.append((x, y, zt + bump(x, y) * edge + head(x)))
+            pr.append((x, y, zt + puff(x, y) + head(x)))
             ur.append((x / tile, y / tile))
         P.append(pr)
         UV.append(ur)
@@ -544,26 +577,36 @@ def build_bed():
         S.append(S[-1] + ((r + 0.16) * R(11.25) if path[i][4] > 0 or path[i - 1][4] > 0 else step))
     arc = math.pi / 2 * r
     Ldrop = (zt - r) - 0.17
-    drops = [arc * k / 6 for k in range(7)] + [arc + Ldrop * k / 14 for k in range(1, 15)]
+    hr = 0.016                                # the hem is rolled under: the duvet is thick, not a sheet
+    # rows of the skirt, from the top edge down: over the plump edge, down the side, around the rolled hem
+    rows = ([("arc", arc * k / 8) for k in range(9)] + [("drop", Ldrop * k / 20) for k in range(1, 21)] +
+            [("hem", math.pi * k / 6) for k in range(1, 7)])
     P, UV = [], []
-    for d in drops:
+    for kind, v in rows:
         pr, ur = [], []
         for (qx, qy, nx, ny, cwt), s in zip(path, S):
-            hd = head(qx) * max(0.0, 1 - d / 0.16)
-            if d <= arc:
-                a = d / r
-                out, z = r * math.sin(a), zt - r * (1 - math.cos(a))
-            else:
-                dd = d - arc
+            wt = free(qx)
+
+            def side(dd):                     # distance from the bed's edge and height, `dd` below the plump edge
                 f = dd / Ldrop
-                wt = 1.0
-                if ny < -0.5:
-                    wt = 1.0 - smooth(tx0 - 0.08, tx0, qx) * (1.0 - smooth(tx1, tx1 + 0.08, qx))
-                fold = (0.030 * (0.6 * math.sin(math.tau * s / 0.27 + 0.8 * math.sin(3.1 * s)) +
-                                 0.3 * math.sin(math.tau * s / 0.11)) + 0.012) * f ** 0.8 * wt
-                out = r + fold + 0.055 * cwt * f
-                z = zt - r - dd * (1 + 0.035 * math.sin(math.tau * s / 0.43) * wt)
-            pr.append((qx + nx * out, qy + ny * out, z + hd))
+                fold = (0.042 * (0.65 * math.sin(math.tau * s / 0.38 + 0.9 * math.sin(2.3 * s)) +
+                                 0.25 * math.sin(math.tau * s / 0.16 + 1.0)) + 0.014) * f ** 0.7 * wt
+                belly = 0.016 * math.sin(math.pi * f) * (0.4 + 0.6 * wt)
+                return (r + fold + belly + 0.055 * cwt * f,
+                        zt - r - dd * (1 + 0.05 * math.sin(math.tau * s / 0.43) * wt))
+
+            if kind == "arc":
+                d = v
+                out, z = r * math.sin(d / r), zt - r * (1 - math.cos(d / r))
+            elif kind == "drop":
+                d = arc + v
+                out, z = side(v)
+            else:
+                d = arc + Ldrop + hr * v
+                out, z = side(Ldrop)
+                out, z = out - hr * (1 - math.cos(v)), z - hr * math.sin(v)
+            z += puff(qx, qy) * (1 - smooth(0.0, 0.26, d)) + head(qx) * max(0.0, 1 - d / 0.16)
+            pr.append((qx + nx * out, qy + ny * out, z))
             ur.append(((qx + nx * d) / tile, (qy + ny * d) / tile))
         P.append(pr)
         UV.append(ur)
@@ -571,7 +614,7 @@ def build_bed():
     mb.done(C.furn, loc=(ox, oy, 0))
 
     mb = MB("Bed_Fringe", wn=False)
-    hem = P[-1]
+    hem = P[[k for k, (kind, v) in enumerate(rows) if kind == "hem"][2]]      # the lowest line of the rolled hem
     for i, (hx, hy, hz) in enumerate(hem):
         _, _, nx, ny, _ = path[i]
         ang = math.atan2(nx, -ny)
@@ -579,7 +622,6 @@ def build_bed():
             ln = rng.uniform(0.06, 0.08)
             mb.box(M.fringe_p, (0.007, 0.004, ln), (hx - ny * off, hy + nx * off, hz - ln / 2 + 0.004),
                    rot=(rng.uniform(-0.12, 0.12), 0, ang))
-    mb.tube(M.fringe_p, [(p[0], p[1], p[2] + 0.003) for p in hem], 0.006, segs=6)
     mb.done(C.furn, loc=(ox, oy, 0))
 
     # ---------------- chunky hand-knit throw: fat V stitches following the bed's edge ----------------
@@ -594,7 +636,7 @@ def build_bed():
 
     def kpath(s):
         if s < L1:
-            return (y_start - s, ztk, (-1.0, 0.0))
+            return (y_start - s, ztk + crown(y_start - s), (-1.0, 0.0))
         s2 = s - L1
         if s2 < arck:
             a = s2 / rk
@@ -630,7 +672,7 @@ def build_bed():
     mb = MB("Whale_Plush", sharp=80, wn=False)
     with at(mb, scale=1.08):
         build_plush(mb)
-    mb.done(C.props, loc=(ox - 0.02, oy + 0.12, zt + 0.005), rotz=R(-62))
+    mb.done(C.props, loc=(ox + plush_xy[0], oy + plush_xy[1], zt - 0.007 + crown(plush_xy[1])), rotz=R(-62))   # nestled into the duvet
 
 
 def build_paintings():
@@ -1743,13 +1785,17 @@ def build_desk_chair():
         mb.tube(M.wood_dark, [(x, 0, z) for x, z in rrect(0.275, 0.375, 0.15)], 0.02, segs=10, closed=True)
         with at(mb, rot=(R(90), 0, 0)):                                         # back board: outline in x / z
             mb.prism(M.black, rrect(0.25, 0.35, 0.125), -0.027, 0.003, bevel=0.008)
-    for sx in (-1, 1):
+    mb.done(C.furn, loc=(CHAIR[0], CHAIR[1], 0), rotz=aim_z)
+    # the armrests are objects of their own: when the whale girl sits in the chair, the web viewer draws the one on
+    # the camera's side in front of her sprite (web/src/fish/fish.js, SEATS.chair.arms)
+    for sx, side in ((-1, "L"), (1, "R")):
+        mb = MB(f"Desk_Chair_Arm_{side}")
         x = sx * 0.305
         loop = [(x * 0.92, 0.26, 0.74), (x, 0.16, 0.755), (x, 0.0, 0.75), (x, -0.14, 0.735), (x, -0.235, 0.69),
                 (x, -0.265, 0.61), (x * 0.97, -0.235, 0.52), (x * 0.9, -0.17, 0.475)]
         mb.tube(M.wood_dark, loop, 0.02, segs=10)
         mb.puff(M.wood_dark, (0.066, 0.29, 0.036), (x, -0.01, 0.768), rot=(R(3), 0, 0), e=0.6, n=4)
-    mb.done(C.furn, loc=(CHAIR[0], CHAIR[1], 0), rotz=aim_z)
+        mb.done(C.furn, loc=(CHAIR[0], CHAIR[1], 0), rotz=aim_z)
 
     mb = MB("Desk_Chair_Cushions", sharp=80, wn=False)
     # plump cushions with generously rounded corners; only lightly tufted
@@ -2191,14 +2237,58 @@ except Exception as e:
     print("[pack]", e)
 bpy.ops.wm.save_as_mainfile(filepath=os.path.join(ROOT, "room.blend"))
 
+# ---------------- room.glb is for the web viewer: lighter than room.blend ----------------
+# The soft cloth meshes are dense grids (folds, knit stitches, tufts): half their triangles are hardly missed once
+# shaded, so they are decimated for the export only. Textures: normal and ORM maps at most WEB_DETAIL_MAX px (their
+# detail is fine-grained and seen from a few metres), colour maps at most WEB_COLOUR_MAX except the big surfaces
+# (WEB_COLOUR_FULL); every 2048 px texture costs the browser ~21 MB of video memory. Geometry is Draco-compressed and
+# the images WebP (web/src/main.js decodes both). room.blend keeps everything at full quality.
+WEB_DECIMATE = {"Knit_Throw": 0.5, "Bed_Duvet": 0.5, "Desk_Chair_Cushions": 0.5, "Armchair": 0.5}
+WEB_DETAIL_MAX, WEB_COLOUR_MAX = 1024, 1024
+WEB_COLOUR_FULL = ("floor_wood", "wall_wood", "desk_wood", "curtain_whale", "sky_night", "book_spines")
+
+
+@contextmanager
+def web_export():
+    mods = []
+    for name, ratio in WEB_DECIMATE.items():
+        ob = bpy.data.objects.get(name)
+        if ob and ob.type == "MESH":
+            m = ob.modifiers.new("Web_Decimate", "DECIMATE")
+            m.ratio = ratio
+            mods.append((ob, m))
+    scaled = []
+    for img in bpy.data.images:
+        w, h = img.size
+        if not w or not h:
+            continue
+        stem = os.path.splitext(img.name)[0]
+        detail = stem.endswith("_n") or stem.endswith("_orm")
+        cap = WEB_DETAIL_MAX if detail else (None if stem in WEB_COLOUR_FULL else WEB_COLOUR_MAX)
+        if cap and max(w, h) > cap:
+            k = cap / max(w, h)
+            img.scale(max(1, round(w * k)), max(1, round(h * k)))
+            scaled.append(img)
+    print(f"[web] decimated {len(mods)} meshes, scaled {len(scaled)} images")
+    try:
+        yield
+    finally:
+        for ob, m in mods:
+            ob.modifiers.remove(m)
+        for img in scaled:
+            img.reload()                      # back to the packed full-size pixels (for the renders below)
+
+
 if "--no-export" not in ARGS:
     fogv = bpy.data.objects.get("Atmosphere")
     if fogv:
         C.out.objects.unlink(fogv)                 # a volume cannot be represented in glTF
     try:
-        bpy.ops.export_scene.gltf(filepath=os.path.join(ROOT, "room.glb"), export_format="GLB",
-                                  use_visible=False, export_apply=True, export_cameras=True, export_lights=True,
-                                  export_image_format="JPEG", export_jpeg_quality=88)
+        with web_export():
+            bpy.ops.export_scene.gltf(filepath=os.path.join(ROOT, "room.glb"), export_format="GLB",
+                                      use_visible=False, export_apply=True, export_cameras=True, export_lights=True,
+                                      export_image_format="WEBP", export_image_quality=85,
+                                      export_draco_mesh_compression_enable=True, export_draco_mesh_compression_level=6)
         print("[export] room.glb")
     except Exception as e:
         print("[export] failed:", e)

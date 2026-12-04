@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { B, ROOM, VIEWS, OUTSIDE, LIGHTS, WATT_TO_CD, SWITCHES, FOG_COLOR, FOG_DENSITY, BACKGROUND, DOF, BLOOM, SCENES } from './config.js';
+import { B, ROOM, VIEWS, OUTSIDE, LIGHTS, WATT_TO_CD, SWITCHES, FOG_COLOR, FOG_DENSITY, BACKGROUND, DOF, AO, BLOOM, SCENES, TOON } from './config.js';
 import { createRain } from './effects/rain.js';
 import { animateWhale } from './effects/whale.js';
 import { animateFish } from './effects/fish.js';
@@ -13,7 +13,11 @@ import { createMotes } from './effects/motes.js';
 import { createAmbient, indexMaterials } from './effects/ambient.js';
 import { createAtmosphere } from './effects/atmosphere.js';
 import { DofPass } from './effects/dof.js';
+import { createToon, OUTDOOR_LIGHT_DISTANCE } from './effects/toon.js';
+import { GradePass, GRADE_DEFAULT, cubeFile } from './effects/grade.js';
+import { createGradePanel } from './ui/gradePanel.js';
 import { createFish } from './fish/fish.js';
+import { mergeStatic } from './effects/merge.js';
 
 // ------------------------------------------------------------------------------------------
 // renderer, scene, camera
@@ -22,7 +26,7 @@ const app = document.getElementById('app');
 const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.toneMapping = THREE.NeutralToneMapping;          // same look as Blender's "Khronos PBR Neutral"
+renderer.toneMapping = THREE.NoToneMapping;               // the tone curve is part of the colour grade (effects/grade.js)
 renderer.toneMappingExposure = 1.0;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -55,22 +59,25 @@ window.addEventListener('pointermove', (e) => {
 });
 document.addEventListener('pointerleave', () => { rig.wantYaw = 0; rig.wantPitch = 0; });
 
-// post-processing: scene -> depth of field + vignette -> bloom -> tone mapping + sRGB
+// post-processing: scene -> depth of field + toon outline + vignette -> bloom -> colour grade (flat log picture -> LUT)
 const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 2 }));
 composer.addPass(new RenderPass(scene, camera));
-const dof = new DofPass(scene, camera, DOF);
+const dof = new DofPass(scene, camera, DOF, TOON, AO);
 composer.addPass(dof);
 const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), BLOOM.strength, BLOOM.radius, BLOOM.threshold);
 composer.addPass(bloom);
-composer.addPass(new OutputPass());
+const gradePass = new GradePass(() => dof.source);        // exposure -> flat log picture -> the scene's grade as a 3D LUT -> screen
+composer.addPass(gradePass);
 composer.setPixelRatio(renderer.getPixelRatio());
 composer.setSize(window.innerWidth, window.innerHeight);   // the target above starts at 1x1
 
-const state = { view: 'webcam', scene: 'night', rain: true, bloom: true, fog: true, dof: true, hfov: VIEWS.webcam.hfov, tween: null,
+const state = { view: 'webcam', scene: 'night', rain: true, bloom: true, fog: true, dof: true, ao: AO.on, toon: TOON.on, flat: false, hfov: VIEWS.webcam.hfov, tween: null,
   focus: { ...VIEWS.webcam.dof } };
 // values the current scene (night / dusk / day / fog) hands to the other effects
 const shared = { glow: 1, motes: 0.55, rainOpacity: 0.32, bloom: { strength: BLOOM.strength, threshold: BLOOM.threshold },
-  grade: { saturation: 1, tint: new THREE.Color(1, 1, 1) } };
+  grade: GRADE_DEFAULT, fishGrade: GRADE_DEFAULT,
+  outdoorIndoors: { value: 1 },                   // how much of the outdoor light reaches the room (a shader uniform)
+  sunEdge: { value: new THREE.Color(1, 1, 1) }, sunEdgeAmount: { value: 0 } };   // colour fringe where sunlight meets shadow (shader uniforms)
 const updaters = [];
 const lights = [];
 const lamps = [];
@@ -80,6 +87,7 @@ let rain = null;
 let motes = null;
 let world = null;
 let atmosphere = null;
+let toon = null;
 
 // ------------------------------------------------------------------------------------------
 // camera helpers
@@ -137,7 +145,7 @@ function setupLights(root) {
     const cfg = LIGHTS[key];
     o.intensity = cfg.watts * WATT_TO_CD;
     o.decay = 2;
-    o.distance = 0;
+    o.distance = cfg.outdoor ? OUTDOOR_LIGHT_DISTANCE : 0;      // the tag that keeps this light out of the room, see effects/toon.js
     o.userData = { key, base: o.intensity, on: true, flicker: cfg.flicker || 0 };
     if (cfg.shadow) {
       o.castShadow = true;
@@ -269,6 +277,22 @@ function refreshLampGlow() {
   }
 }
 
+/**
+ * Static meshes sharing a material become one (effects/merge.js): about half the draw calls. Kept as they are: what
+ * is shown / hidden as a whole (outside, the walls the camera looks through), the lamps (own materials, clicked),
+ * the swimming fish, see-through things, and what she sits on or is drawn against one by one (fish.js SEATS).
+ */
+const KEEP_OWN = /^(Wall_Front_Upper|Wall_Right_Upper|Ceiling|Ceiling_Cornice|Fish_\d+|Bed_|Knit_Throw|Whale_Plush|Armchair|Desk_Chair)/;
+function mergeRoom() {
+  const outsideSet = new Set(OUTSIDE);
+  const made = mergeStatic(world, (o) => {
+    const top = topOf(o, world).name;
+    return outsideSet.has(top) || KEEP_OWN.test(top) || o.userData.lamp || dof.hidden.includes(o);
+  });
+  renderer.shadowMap.needsUpdate = true;          // the maps were drawn with the originals
+  console.info(`[merge] ${made.reduce((n, m) => n + m.userData.merged.length, 0)} meshes into ${made.length}`);
+}
+
 /** Click: a lamp toggles its light. (The focus of the depth of field is fixed, see VIEWS.webcam.dof.) */
 function setupClicks() {
   const ray = new THREE.Raycaster();
@@ -306,7 +330,9 @@ const loadTexture = (url) => new Promise((resolve) => {
 // ------------------------------------------------------------------------------------------
 const bar = document.querySelector('#bar > div');
 const base = import.meta.env.BASE_URL;
-const gltfPromise = new Promise((resolve, reject) => new GLTFLoader().load(`${base}room.glb`, resolve,
+// room.glb's geometry is Draco-compressed (scripts/build_room.py): the decoder lives in public/draco
+const draco = new DRACOLoader().setDecoderPath(`${base}draco/`);
+const gltfPromise = new Promise((resolve, reject) => new GLTFLoader().setDRACOLoader(draco).load(`${base}room.glb`, resolve,
   (e) => { if (e.total) bar.style.width = `${Math.round((e.loaded / e.total) * 100)}%`; }, reject));
 
 Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base}sky_dusk.jpg`)]).then(([gltf, dayMap, duskMap]) => {
@@ -323,6 +349,10 @@ Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base
   const byName = (n) => world.getObjectByName(n);
   outside = OUTSIDE.map(byName).filter(Boolean);
   walls = { front: byName('Wall_Front_Upper'), right: byName('Wall_Right_Upper'), ceiling: byName('Ceiling'), cornice: byName('Ceiling_Cornice') };
+
+  // the moon / sun disc glows or is faded out entirely: it gets no depth, so no ink outline (a ring in the sky by day)
+  const moon = byName('Moon');
+  if (moon) dof.hidden.push(moon);
 
   // replace the static rain streaks with animated ones
   const staticRain = byName('Rain');
@@ -345,10 +375,14 @@ Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base
   updaters.push(createAmbient({ materials, lights, shared }));
   setupSwitches(world);
   setupFogFlags(world);           // after the whale / lamps got their own material copies
+  const outsideMaterials = new Set();
+  for (const o of outside) o.traverse((m) => { if (m.isMesh) for (const mat of [].concat(m.material)) outsideMaterials.add(mat); });
+  toon = createToon(world, { outsideMaterials, indoors: shared.outdoorIndoors, sunEdge: shared.sunEdge, sunEdgeAmount: shared.sunEdgeAmount });   // ... and after everything else that changes shaders
   setupClicks();
-  createFish({ scene, camera, renderer, world, dof, lights, outsideNames: OUTSIDE, base })
+  createFish({ scene, camera, renderer, world, dof, lights, outsideNames: OUTSIDE, base, outdoorIndoors: shared.outdoorIndoors, rig })
     .then((fish) => updaters.push(fish.update))
-    .catch((err) => console.error('fish:', err));
+    .catch((err) => console.error('fish:', err))
+    .finally(mergeRoom);            // after she has measured the room by its own meshes (floor, seats, armrests)
 
   // the only viewpoint is the physical webcam on the desk: sit just in front of its lens and look at the chair
   const webcam = byName('Webcam');
@@ -365,12 +399,14 @@ Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base
 
   atmosphere = createAtmosphere({ scene, renderer, lights, materials, fog, shared, maps: { day: dayMap, dusk: duskMap },
     whaleMaterials: whaleAnim ? whaleAnim.materials : [], onGlowChange: refreshLampGlow });
+  for (const [key, grade] of Object.entries(gradeEdits)) if (!key.includes('/')) applyGrade(key, 'room', grade);   // grades edited at the desk earlier
+  for (const [key, grade] of Object.entries(gradeEdits)) if (key.endsWith('/fish')) applyGrade(key.slice(0, -5), 'fish', grade);
   renderer.shadowMap.needsUpdate = true;          // the baked reflections need the shadows too
   atmosphere.bakeEnvironments(bakeEnvironment);
 
   renderer.shadowMap.needsUpdate = true;
   document.getElementById('loading').classList.add('hidden');
-  window.__room = { scene, camera, rig, renderer, composer, dof, lights, state, setView, setScene, atmosphere, setPixelRatio };   // handy in the dev console
+  window.__room = { scene, camera, rig, renderer, composer, dof, lights, state, setView, setScene, atmosphere, toon, gradePass, gradePanel, setPixelRatio };   // handy in the dev console
 }).catch((err) => {
   document.querySelector('#loading > div').textContent = '加载失败：' + (err.message || err);
   console.error(err);
@@ -419,13 +455,19 @@ renderer.setAnimationLoop(() => {
   if (motes) motes.material.uniforms.uStrength.value = shared.motes;
   if (rain) rain.material.uniforms.uOpacity.value = shared.rainOpacity;
   if (world) updateWalls();
+  if (toon) {
+    dof.toon = toon.update(dt, state.toon);
+    const radius = THREE.MathUtils.lerp(1, TOON.shadowRadius, dof.toon);
+    for (const l of lights) if (l.castShadow) l.shadow.radius = radius * (LIGHTS[l.userData.key].softness ?? 1);
+  }
   dof.update(dt, state.focus);
   dof.blurEnabled = state.dof;
+  dof.aoEnabled = state.ao;
   bloom.enabled = state.bloom;
   bloom.strength = shared.bloom.strength;
   bloom.threshold = shared.bloom.threshold;
-  dof.compositeMaterial.uniforms.uSaturation.value = shared.grade.saturation;
-  dof.compositeMaterial.uniforms.uTint.value.copy(shared.grade.tint);
+  gradePass.setGrade(shared.grade, shared.fishGrade);
+  gradePass.flat = state.flat;
   renderer.info.reset();
   composer.render();
 
@@ -440,19 +482,34 @@ renderer.setAnimationLoop(() => {
 });
 
 /**
- * Adaptive resolution: if the GPU cannot hold ~45 fps, render at a lower pixel ratio.
- * Frames longer than 100 ms are ignored: that is the browser throttling a hidden tab, not a slow GPU.
+ * Adaptive resolution: if the GPU cannot hold ~40 fps, render at a lower pixel ratio; once it runs fast again for a
+ * while (GOOD_WINDOWS windows of 90 frames above ~50 fps), back up a step, up to the pixel ratio it started with.
+ * Without the way back, one slow spell (the window in the background, the browser holding it to 30 fps) left it
+ * blurry and jagged for good. The step that was too slow is not tried again for RETRY_MS, twice as long after each
+ * time it proves too slow again, so a GPU just short of it doesn't seesaw.
+ * Frames longer than 100 ms, and any while the page is hidden, are ignored: that is the browser throttling it, not
+ * a slow GPU.
  */
-const quality = { sum: 0, n: 0, min: 1.0, cooldown: 0 };
+const GOOD_WINDOWS = 4, RETRY_MS = 60000;
+const quality = { sum: 0, n: 0, min: 1.0, max: renderer.getPixelRatio(), cooldown: 0, good: 0, failedPr: Infinity, failedAt: 0, retry: RETRY_MS };
 function adaptResolution(raw) {
-  if (!world || raw > 0.1) return;
+  if (!world || raw > 0.1 || document.visibilityState !== 'visible') return;
   if (quality.cooldown > 0) { quality.cooldown--; return; }
   quality.sum += raw; quality.n++;
   if (quality.n < 90) return;
   const avg = quality.sum / quality.n;
   quality.sum = 0; quality.n = 0;
-  const pr = renderer.getPixelRatio();
-  if (avg > 1 / 45 && pr > quality.min) setPixelRatio(Math.max(quality.min, pr - 0.25));
+  const pr = renderer.getPixelRatio(), now = performance.now();
+  if (avg > 1 / 40 && pr > quality.min) {
+    setPixelRatio(Math.max(quality.min, pr - 0.25));
+    quality.retry = pr === quality.failedPr ? quality.retry * 2 : RETRY_MS;
+    Object.assign(quality, { good: 0, failedPr: pr, failedAt: now });
+    return;
+  }
+  quality.good = avg < 1 / 50 ? quality.good + 1 : 0;
+  if (quality.good < GOOD_WINDOWS || pr >= quality.max) return;
+  const next = Math.min(quality.max, pr + 0.25);
+  if (next < quality.failedPr || now - quality.failedAt > quality.retry) { setPixelRatio(next); quality.good = 0; }
 }
 
 function setPixelRatio(pr) {
@@ -466,6 +523,8 @@ function setPixelRatio(pr) {
 // UI
 // ------------------------------------------------------------------------------------------
 const toggleButton = (key) => document.querySelector(`#ui [data-toggle="${key}"]`);
+toggleButton('toon')?.classList.toggle('on', state.toon);
+toggleButton('ao')?.classList.toggle('on', state.ao);
 document.querySelectorAll('#ui [data-view]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
 document.querySelectorAll('#ui [data-toggle]').forEach((b) => b.addEventListener('click', () => {
   const key = b.dataset.toggle;
@@ -473,6 +532,57 @@ document.querySelectorAll('#ui [data-toggle]').forEach((b) => b.addEventListener
   b.classList.toggle('on', state[key]);
   applyOutside();
 }));
+
+// ---- the grading desk (ui/gradePanel.js): edits are kept in the browser until they are copied into config.js ----
+const GRADE_KEY = 'whale-room-grades';
+let gradeEdits = {};
+try { gradeEdits = JSON.parse(localStorage.getItem(GRADE_KEY)) || {}; } catch { gradeEdits = {}; }
+const keepGradeEdits = () => { try { localStorage.setItem(GRADE_KEY, JSON.stringify(gradeEdits)); } catch { /* private mode */ } };
+const download = (blob, name) => {
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+// Two grades per scene: the room's (`grade`) and the character's (`fishGrade`). Until she gets one of her own
+// (in config.js or at the desk), she follows the room's.
+const gradeProp = (target) => (target === 'fish' ? 'fishGrade' : 'grade');
+const editKey = (name, target) => (target === 'fish' ? `${name}/fish` : name);
+const fishFollows = (name) => !SCENES[name].fishGrade && !(`${name}/fish` in gradeEdits);
+function applyGrade(name, target, grade) {
+  atmosphere?.setGrade(name, grade, gradeProp(target));
+  if (target === 'room' && fishFollows(name)) atmosphere?.setGrade(name, grade, 'fishGrade');
+}
+const originalGrade = (name, target) => (target === 'fish' && !SCENES[name].fishGrade
+  ? atmosphere.grade(name)                         // she has no grade in config.js: her "original" is the room's current one
+  : atmosphere.grade(name, true, gradeProp(target)));
+const gradePanel = createGradePanel({
+  scene: () => state.scene,
+  label: (name) => SCENES[name].label,
+  get: (name, target) => atmosphere?.grade(name, false, gradeProp(target)) ?? GRADE_DEFAULT,
+  original: (name, target) => (atmosphere ? originalGrade(name, target) : GRADE_DEFAULT),
+  edited: (name, target) => editKey(name, target) in gradeEdits,
+  follows: (name) => fishFollows(name),
+  apply(name, target, grade, keep) {
+    if (keep) { gradeEdits[editKey(name, target)] = JSON.parse(JSON.stringify(grade)); keepGradeEdits(); }
+    applyGrade(name, target, grade);
+  },
+  reset(name, target) {
+    delete gradeEdits[editKey(name, target)];
+    keepGradeEdits();
+    if (atmosphere) applyGrade(name, target, originalGrade(name, target));
+  },
+  setFlat(on) { state.flat = on; },
+  saveCube: (name, target) => download(new Blob([cubeFile(atmosphere.grade(name, false, gradeProp(target)), `whale room ${name} ${target}`)], { type: 'text/plain' }),
+    `whale-room-${name}${target === 'fish' ? '-fish' : ''}.cube`),
+  saveFlat(name) {                                 // render one flat frame and save it before the browser clears the canvas
+    gradePass.flat = true;
+    composer.render();
+    renderer.domElement.toBlob((blob) => download(blob, `whale-room-${name}-flat.png`), 'image/png');
+    gradePass.flat = state.flat;
+  },
+});
+const gradeButton = document.querySelector('#ui [data-panel="grade"]');
+gradeButton?.addEventListener('click', () => gradeButton.classList.toggle('on', gradePanel.toggle()));
 
 /** Switch the time of day / weather. */
 function setScene(name, instant = false) {
@@ -483,6 +593,7 @@ function setScene(name, instant = false) {
   state.rain = !!SCENES[name].rain;                // each scene has its default weather; the rain button still overrides
   toggleButton('rain')?.classList.toggle('on', state.rain);
   applyOutside();
+  gradePanel.refresh();
 }
 document.querySelectorAll('#ui [data-scene]').forEach((b) => b.addEventListener('click', () => setScene(b.dataset.scene)));
 

@@ -1,0 +1,79 @@
+<!doctype html><meta charset="utf-8"><title>新人设 · 状态机动画一览</title>
+<style>body{background:#2b2433;color:#eee;font:14px system-ui;margin:24px}h2{font-weight:600;margin:28px 0 8px}
+.grid{display:flex;flex-wrap:wrap;gap:14px}figure{margin:0;background:#e8decd;border-radius:8px;padding:6px}
+canvas{display:block}figcaption{color:#333;font-size:12px;text-align:center;padding-top:4px}</style>
+<h1>新人设 · 状态机用到的全部动画（房间里实际播放的 sprite，按房间里的速度循环播放）</h1>
+<h2>站 / 走 / 转身</h2><div class="grid">
+<figure><canvas data-id="new_idle"></canvas><figcaption><b>idle</b><br>59 帧 · 12 fps · 循环</figcaption></figure>
+<figure><canvas data-id="new_walk"></canvas><figcaption><b>walk</b><br>25 帧 · 30 fps · 循环</figcaption></figure>
+<figure><canvas data-id="new_walk_back"></canvas><figcaption><b>walk_back</b><br>29 帧 · 36 fps · 循环</figcaption></figure>
+<figure><canvas data-id="new_walk_back_diag"></canvas><figcaption><b>walk_back_diag</b><br>35 帧 · 43 fps · 循环</figcaption></figure>
+<figure><canvas data-id="new_turn_lr"></canvas><figcaption><b>turn_lr</b><br>27 帧 · 24 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_turn_back_lr"></canvas><figcaption><b>turn_back_lr</b><br>30 帧 · 24 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_turn_to_back"></canvas><figcaption><b>turn_to_back</b><br>44 帧 · 24 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_turn_to_front"></canvas><figcaption><b>turn_to_front</b><br>43 帧 · 24 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_turn_back_to_diag"></canvas><figcaption><b>turn_back_to_diag</b><br>29 帧 · 24 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_turn_diag_to_back"></canvas><figcaption><b>turn_diag_to_back</b><br>27 帧 · 24 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_turn_to_diag"></canvas><figcaption><b>turn_to_diag</b><br>22 帧 · 24 fps · 单次（turn_diag_to_front 倒放）</figcaption></figure>
+<figure><canvas data-id="new_turn_diag_to_front"></canvas><figcaption><b>turn_diag_to_front</b><br>23 帧 · 24 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_turn_diag_lr"></canvas><figcaption><b>turn_diag_lr</b><br>31 帧 · 24 fps · 单次</figcaption></figure>
+</div>
+<h2>三个核心姿势之间</h2><div class="grid">
+<figure><canvas data-id="new_sit_down"></canvas><figcaption><b>sit_down</b><br>18 帧 · 12 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_stand_up"></canvas><figcaption><b>stand_up</b><br>50 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_lie_down_stand"></canvas><figcaption><b>lie_down_stand</b><br>39 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_get_up"></canvas><figcaption><b>get_up</b><br>39 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_lie_down"></canvas><figcaption><b>lie_down</b><br>32 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_sit_up"></canvas><figcaption><b>sit_up</b><br>26 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_sit_idle"></canvas><figcaption><b>sit_idle</b><br>59 帧 · 12 fps · 循环</figcaption></figure>
+<figure><canvas data-id="new_lie_idle"></canvas><figcaption><b>lie_idle</b><br>59 帧 · 12 fps · 循环</figcaption></figure>
+</div>
+<h2>睡觉 / 趴下</h2><div class="grid">
+<figure><canvas data-id="new_fall_asleep"></canvas><figcaption><b>fall_asleep</b><br>30 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_sleep"></canvas><figcaption><b>sleep</b><br>72 帧 · 12 fps · 循环</figcaption></figure>
+<figure><canvas data-id="new_wake_up"></canvas><figcaption><b>wake_up</b><br>49 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_roll_prone"></canvas><figcaption><b>roll_prone</b><br>22 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_roll_side"></canvas><figcaption><b>roll_side</b><br>35 帧 · 18 fps · 单次</figcaption></figure>
+</div>
+<h2>玩手机（站 / 坐 / 趴）</h2><div class="grid">
+<figure><canvas data-id="new_phone_out_stand"></canvas><figcaption><b>phone_out_stand</b><br>33 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_phone_stand"></canvas><figcaption><b>phone_stand</b><br>73 帧 · 12 fps · 循环</figcaption></figure>
+<figure><canvas data-id="new_phone_in_stand"></canvas><figcaption><b>phone_in_stand</b><br>28 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_phone_out_sit"></canvas><figcaption><b>phone_out_sit</b><br>44 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_phone_sit"></canvas><figcaption><b>phone_sit</b><br>71 帧 · 12 fps · 循环</figcaption></figure>
+<figure><canvas data-id="new_phone_in_sit"></canvas><figcaption><b>phone_in_sit</b><br>45 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_phone_out_prone"></canvas><figcaption><b>phone_out_prone</b><br>59 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_phone_prone"></canvas><figcaption><b>phone_prone</b><br>73 帧 · 12 fps · 循环</figcaption></figure>
+<figure><canvas data-id="new_phone_in_prone"></canvas><figcaption><b>phone_in_prone</b><br>44 帧 · 18 fps · 单次</figcaption></figure>
+</div>
+<h2>家具 / 互动</h2><div class="grid">
+<figure><canvas data-id="new_jump_up_sit"></canvas><figcaption><b>jump_up_sit</b><br>43 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_jump_down"></canvas><figcaption><b>jump_down</b><br>42 帧 · 18 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_hop"></canvas><figcaption><b>hop</b><br>48 帧 · 12 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_petted"></canvas><figcaption><b>petted</b><br>54 帧 · 12 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_pinched"></canvas><figcaption><b>pinched</b><br>51 帧 · 12 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_sit_petted"></canvas><figcaption><b>sit_petted</b><br>55 帧 · 12 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_sit_pinched"></canvas><figcaption><b>sit_pinched</b><br>56 帧 · 12 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_eat"></canvas><figcaption><b>eat</b><br>67 帧 · 12 fps · 单次</figcaption></figure>
+<figure><canvas data-id="new_pet_cat"></canvas><figcaption><b>pet_cat</b><br>65 帧 · 12 fps · 单次</figcaption></figure>
+</div>
+<script type="module">
+const base = '/fish/';
+const meta = await (await fetch(base + 'sprites.json')).json();
+const items = [...document.querySelectorAll('canvas')].map((c) => {
+  const a = meta.anims[c.dataset.id]; const img = new Image(); img.src = base + a.file;
+  c.width = a.w; c.height = a.h; c.style.height = Math.round(a.h * 0.75) + 'px'; return { c, a, img, f: 0, t: 0 };
+});
+let last = performance.now();
+function tick(now) {
+  const dt = (now - last) / 1000; last = now;
+  for (const it of items) {
+    it.t += dt; const step = 1 / (it.a.fps || meta.fps);
+    while (it.t >= step) { it.t -= step; it.f = (it.f + 1) % it.a.frames; }
+    const g = it.c.getContext('2d'); g.clearRect(0, 0, it.a.w, it.a.h);
+    if (it.img.complete) g.drawImage(it.img, (it.f % meta.cols) * it.a.w, Math.floor(it.f / meta.cols) * it.a.h, it.a.w, it.a.h, 0, 0, it.a.w, it.a.h);
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script>

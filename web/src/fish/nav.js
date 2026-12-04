@@ -133,6 +133,15 @@ export function buildNavGrid(world, outsideNames) {
     return height[j * nx + i];
   }
 
+  /** Something standing on the floor (her cat): no walking within `r` metres of (x, z). */
+  function block(x, z, r) {
+    const [ci, cj] = cellOf(x, z), n = Math.ceil(r / CELL);
+    for (let dj = -n; dj <= n; dj++) for (let di = -n; di <= n; di++) {
+      const [cx, cz] = centre(ci + di, cj + dj);
+      if (Math.hypot(cx - x, cz - z) <= r && free(ci + di, cj + dj)) walk[(cj + dj) * nx + ci + di] = 0;
+    }
+  }
+
   /** ASCII map for debugging in the console: `#` blocked, `.` walkable. */
   function dump() {
     let s = '';
@@ -140,5 +149,5 @@ export function buildNavGrid(world, outsideNames) {
     return s;
   }
 
-  return { snap, findPath, floorAt, free: (x, z) => free(...cellOf(x, z)), solids, dump, size: [nx, nz] };
+  return { snap, findPath, floorAt, free: (x, z) => free(...cellOf(x, z)), block, solids, dump, size: [nx, nz] };
 }
