@@ -99,7 +99,7 @@ export function plan(from, place, to) {
 }
 
 /**
- * The controller. `ctx`: { st, anims, setAnim(id), camera, nav, spots, seats, food, say, speed, cat }.
+ * The controller. `ctx`: { st, anims, setAnim(id), camera, nav, spots, seats, food, say, speed, cat, petSpot, eatSpot }.
  * It owns st.pose / st.place / st.mirror / st.y and the queue of things to do; fish.js only draws.
  */
 export function createMachine(ctx) {
@@ -225,8 +225,13 @@ export function createMachine(ctx) {
       const path = nav.findPath(st.pos.x, st.pos.y, it.walk[0], it.walk[1]);
       if (!path) { next(); return; }
       it.path = path.map(([x, z]) => new THREE.Vector2(x, z));
-      // exact: end right on this point, not on the centre of its grid cell (where she eats a rice ball)
-      if (it.exact && nav.free(...it.exact)) it.path[it.path.length - 1].set(...it.exact);
+      // exact: end right on this point, not on the centre of its grid cell (where she eats a rice ball). `reach`: it may
+      // lie up to this many metres off the walkable floor (into the margin kept around furniture: petting her cat close
+      // to a piece of furniture, she crouches with her back to it)
+      const end = it.path[it.path.length - 1];
+      if (it.exact && (nav.free(...it.exact) || Math.hypot(it.exact[0] - end.x, it.exact[1] - end.y) <= (it.reach || 0))) {
+        end.set(...it.exact);
+      }
       // pick the walk clip (or the next turn) now, not on the next frame: after a left / right turn st.mirror has just
       // flipped, and the turn's last frame drawn once more with it would show her facing the old way for a frame
       walkStep(0);
@@ -365,9 +370,19 @@ export function createMachine(ctx) {
     const [x, z] = ctx.spots[pick(names)];
     goTo(x, z);
   }
+  // She stands behind the cat facing front (ctx.petSpot: where her hand lands on its head on screen), mirrored the
+  // way she walks there, crouches and pets it.
   function petCat() {
+    if (!ctx.cat) return;
     const [x, z] = ctx.cat;
-    goTo(x, z, [clipItem('new_pet_cat', { to: 'stand' })]);
+    tmpA.set(x, 0, z).project(camera);
+    tmpB.set(st.pos.x, 0, st.pos.y).project(camera);
+    const mirror = tmpA.x > tmpB.x;                // walking right on screen: the front walk is mirrored
+    const spot = ctx.petSpot ? ctx.petSpot(mirror) : [x, z - 0.4];
+    const to = nav.snap(...spot);
+    if (!to) return;
+    replace([...toFloorStanding(), { walk: to, exact: spot, reach: 0.3 }, { face: 'front', mirror },
+      clipItem(ONE_SHOTS.pet_cat, { to: 'stand', onEnd: () => say(pick(['乖猫猫～', '摸摸头', '喵～'])) })]);
   }
   function whim() {
     const seat = st.place === 'floor' ? 'floor' : (st.place === 'bed' ? 'bed' : 'seat');
@@ -442,7 +457,7 @@ export function createMachine(ctx) {
   }
 
   return {
-    update, clipEnded, goTo, doPose, oneShot, sitOn, clicked, seekFood, seats: ctx.seats,
+    update, clipEnded, goTo, doPose, oneShot, sitOn, clicked, seekFood, petCat, seats: ctx.seats,
     get busy() { return !!st.cur; },
     get state() { return { pose: st.pose, place: st.place, mirror: st.mirror, clip: st.cur?.clip || (st.cur?.walk ? 'walk' : null), queue: st.queue.map((q) => q.clip || (q.walk ? 'walk' : q.call ? 'call' : q.face)) }; },
   };

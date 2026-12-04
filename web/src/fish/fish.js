@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { buildNavGrid } from './nav.js';
 import { createFood } from './food.js';
+import { createCat } from './cat.js';
 import { wrapLighting, castShadows, keyLight } from './lighting.js';
 import { createMachine, POSES, airFrames } from './machine.js';
 import { CONTACT } from '../effects/toon.js';
@@ -12,7 +13,8 @@ import { CONTACT } from '../effects/toon.js';
  * - The sprite is a camera-facing quad (turns around Y only) that plays frame atlases made by scripts/build_sprites.py.
  * - She walks on a navigation grid that is measured from the room itself (rays cast down onto the floor).
  * - Click her: she reacts. Click the floor: she walks there. Click the bed, sofa or chair: she jumps up and sits on it. "丢饭团" mode: the click throws a rice ball instead,
- *   she walks over and eats it. When nothing happens she wanders between a few named spots.
+ *   she walks over and eats it. Click her cat (cat.js): she goes and pets it. When nothing happens she wanders
+ *   between a few named spots (and now and then pets the cat).
  * - `window.__fish` exposes the same actions (goTo / play / say / throwFood) for the agent that will drive her later.
  */
 
@@ -59,7 +61,11 @@ const FACING = 0.5;          // up on a seat: how far in front of the seat point
 const NORMAL_STRENGTH = 1.5;       // how much the normal maps (scripts/fish_normals.py) bend her lighting; __fish.normals(k)
 const FLAT_NORMAL = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);   // for clips without one
 FLAT_NORMAL.needsUpdate = true;
-const CAT = null;                // [x, z] of the cat once there is one: then she goes and pets it now and then
+// her cat (cat.js; the new character only): [x, z] where it sits. She goes and pets it now and then (machine.js).
+// PET_HAND: where her hand rests in the crouched frames of new_pet_cat (canvas px from her feet, y down), and the
+// frames she is crouched over it in: she stands so that this point lands on the top of its head on screen (petSpot).
+const CAT = [4.2, -3.0];
+const PET_HAND = { at: [-12, -4], frames: [6, 58] };
 const ALIAS = MODE.alias;
 const CLICK_REACTIONS = MODE.click;
 
@@ -70,7 +76,7 @@ const SPOTS = {
   床边: [1.35, -3.95],
   鱼缸前: [3.1, -5.05],
   扶手椅旁: [3.25, -3.6],
-  书架前: [4.45, -2.9],
+  书架前: [4.45, -2.5],               // not right beside her cat (CAT)
 };
 
 export async function createFish({ scene, camera, renderer, world, dof, lights, outsideNames, base, outdoorIndoors, rig }) {
@@ -191,6 +197,52 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
     normalMap: FLAT_NORMAL, normalScale: new THREE.Vector2(NORMAL_STRENGTH, NORMAL_STRENGTH),
   });
   const light = wrapLighting(mat, { outdoor: outdoorIndoors });
+  // Petting her cat (cat.js), only her arm is drawn in front of it: the cat sits in front of her, so her hair spread on
+  // the floor and her feet stay behind it. ARM.uArmPoly: a convex polygon around the arm in this frame (canvas px
+  // around her feet, scripts/fish_arm.py). While uArmOn, she is drawn as near as the arm must be (uFishNear) and every
+  // pixel outside the polygon is put back to uArmBack of its distance (gl_FragDepth): behind the cat.
+  const ARM = {
+    uArmOn: { value: 0 }, uArmBack: { value: 1 }, uArmN: { value: 0 }, uArmMpc: { value: MPC },
+    uArmPoly: { value: Array.from({ length: 12 }, () => new THREE.Vector2()) }, uArmProj: { value: camera.projectionMatrix },
+  };
+  const ARM_VERT = 'uniform float uArmMpc;\nvarying vec2 vArmPx;\nvarying float vArmViewZ;\n';
+  const ARM_VERT_MAIN = '\n\tvArmPx = vec2( transformed.x, - transformed.y ) / uArmMpc;\n\tvArmViewZ = mvPosition.z;';
+  const ARM_FRAG = `uniform float uArmOn, uArmBack; uniform int uArmN; uniform vec2 uArmPoly[ 12 ]; uniform mat4 uArmProj;
+varying vec2 vArmPx; varying float vArmViewZ;
+bool fishArm() {                      // inside the convex polygon: every edge turns the same way to this point
+  if ( uArmN < 3 ) return false;
+  float s = 0.0;
+  for ( int i = 0; i < 12; i ++ ) {
+    if ( i >= uArmN ) break;
+    vec2 a = uArmPoly[ i ], b = uArmPoly[ i + 1 < uArmN ? i + 1 : 0 ];
+    float c = ( b.x - a.x ) * ( vArmPx.y - a.y ) - ( b.y - a.y ) * ( vArmPx.x - a.x );
+    if ( s == 0.0 ) s = sign( c ); else if ( c * s < 0.0 ) return false;
+  }
+  return true;
+}
+float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or put back behind the cat
+  if ( uArmOn < 0.5 || arm ) return gl_FragCoord.z;
+  vec4 c = uArmProj * vec4( 0.0, 0.0, vArmViewZ * uArmBack, 1.0 );
+  return 0.5 * c.z / c.w + 0.5;
+}
+`;
+  function withArm(shader) {
+    Object.assign(shader.uniforms, ARM);
+    shader.vertexShader = shader.vertexShader
+      .replace('void main() {', `${ARM_VERT}void main() {`)
+      .replace('#include <project_vertex>', `#include <project_vertex>${ARM_VERT_MAIN}`);
+    shader.fragmentShader = shader.fragmentShader.replace('void main() {', `${ARM_FRAG}void main() {`);
+  }
+  {
+    const lit = mat.onBeforeCompile;
+    mat.onBeforeCompile = (shader, renderer) => {
+      lit(shader, renderer);
+      withArm(shader);
+      shader.fragmentShader = shader.fragmentShader.replace('#include <dithering_fragment>',
+        '#include <dithering_fragment>\n\tgl_FragDepth = fishArmDepth( fishArm() );');
+    };
+    mat.customProgramCacheKey = () => 'fish-wrap-arm';
+  }
   const updateKey = keyLight({ lights, camera, uniforms: light });
   const geoOf = (a) => (a.boxes ? packGeo : a.geo || geo);
   const sprite = new THREE.Mesh(geoOf(anims[IDLE]), mat);   // the clip she starts with (setAnim only runs on a change)
@@ -200,10 +252,15 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
   // in front of would still be in front of her there: its ink outline would show through her face. The same for her
   // rice balls (pulled further still). Each writes its pull factor into that pass's alpha, so the blur and the outline
   // still use its real distance.
-  function pulledDepth(map, near) {
+  function pulledDepth(map, near, arm = false) {
     const m = new THREE.MeshBasicMaterial({ map, alphaTest: 0.5, side: THREE.DoubleSide });
     m.onBeforeCompile = (shader) => {
       shader.uniforms.uFishNear = near;
+      if (arm) {                         // hers: outside the arm while petting, pushed back and by how much (see ARM)
+        withArm(shader);
+        shader.fragmentShader = shader.fragmentShader.replace('#include <dithering_fragment>', '#include <dithering_fragment>'
+          + '\n\tbool arm = fishArm();\n\tgl_FragDepth = fishArmDepth( arm );\n\tif ( uArmOn > 0.5 && ! arm ) gl_FragColor.a = uArmBack;');
+      }
       shader.vertexShader = shader.vertexShader
         .replace('void main() {', 'uniform float uFishNear;\nvoid main() {')
         .replace('#include <project_vertex>', '#include <project_vertex>\n\tgl_Position = projectionMatrix * vec4( mvPosition.xyz * uFishNear, 1.0 );');
@@ -211,10 +268,10 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
         .replace('void main() {', 'uniform float uFishNear;\nvoid main() {')
         .replace('#include <dithering_fragment>', '#include <dithering_fragment>\n\tgl_FragColor.a = uFishNear;');
     };
-    m.customProgramCacheKey = () => 'fish-depth-near';
+    m.customProgramCacheKey = () => (arm ? 'fish-depth-arm' : 'fish-depth-near');
     return m;
   }
-  const depthMat = pulledDepth(anims[IDLE].tex, light.uFishNear);
+  const depthMat = pulledDepth(anims[IDLE].tex, light.uFishNear, true);
   sprite.userData.depthMaterial = depthMat;
   dof.hidden.push(sprite);                        // the quad would write a rectangle into the focus depth ...
   dof.cutouts.push(sprite);                       // ... so it is drawn there with its alpha cut out instead
@@ -305,6 +362,40 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
   const pa = new THREE.Vector3(), pb = new THREE.Vector3();
   const mirrorFor = (x, z) => pa.set(x, 0, z).project(camera).x > pb.set(st.pos.x, 0, st.pos.y).project(camera).x;
   const food = createFood({ scene, camera, nav, dof, ball, faceAt, mirrorFor });
+
+  // her cat, sitting on the floor; she keeps clear of it when she walks
+  const catAt = MODE.machine && CAT && nav.snap(...CAT);
+  const cat = catAt && (await createCat({ scene, camera, dof, base, x: catAt[0], z: catAt[1], y: nav.floorAt(...catAt),
+    // her lighting reads a normal map (its alpha: how far her outline is): a flat one, so the cat gets no rim
+    faceAt, light: (m) => { m.normalMap = FLAT_NORMAL; return wrapLighting(m, { outdoor: outdoorIndoors }); }, pulledDepth }));
+  if (cat) {
+    nav.block(...cat.pos, 0.18);
+    renderer.shadowMap.needsUpdate = true;           // the room's shadow maps are drawn on demand: now with the cat
+  }
+  // Where she stands to pet the cat: like eatSpot, the hand of the crouched pet frames (PET_HAND, mirrored as she
+  // will be) must rest on the top of its head on screen. The camera's ray through the top of its head, followed on
+  // down to the height of her hand, gives where her hand is; her feet are that far to the side of it.
+  function petSpot(mirror) {
+    const [x, z] = cat.pos;
+    const y0 = nav.floorAt(x, z), c = camera.position;
+    const a = anims.new_pet_cat;
+    const side = PET_HAND.at[0] * MPC * (mirror ? -1 : 1);
+    const handY = y0 + ((a?.ground?.[0] ?? 0) - PET_HAND.at[1]) * MPC;
+    const t = (c.y - handY) / Math.max(c.y - (y0 + cat.headH), 1e-3);
+    const hx = c.x + (x - c.x) * t, hz = c.z + (z - c.z) * t;
+    let fx = hx - side, fz = hz;
+    for (let i = 0; i < 4; i++) {
+      const r = faceAt(fx, fz);
+      fx = hx - Math.cos(r) * side;
+      fz = hz + Math.sin(r) * side;
+    }
+    return [fx, fz];
+  }
+  // playing the pet clip at the cat, and of that the frames she strokes it in (it keeps its eyes shut then)
+  const atCat = () => cat && st.anim === 'new_pet_cat' && Math.hypot(st.pos.x - cat.pos[0], st.pos.y - cat.pos[1]) < 1.2;
+  const petting = () => atCat() && st.frame >= PET_HAND.frames[0] && st.frame <= PET_HAND.frames[1];
+  // her arm in each frame of the pet clip (scripts/fish_arm.py), for drawing just that in front of the cat
+  const petArm = cat && (await fetch(`${base}fish/new_pet_cat_arm.json`).then((r) => r.json()).catch(() => null));
 
   // --- state -------------------------------------------------------------------------------------------------
   const spots = {};
@@ -485,7 +576,7 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
       seats[name] = { x, z, y, approach: ap, parts, points, arms: arms ? armrests(arms) : [] };
     }
     machine = createMachine({
-      st, anims, camera, nav, food, say, spots, seats, speed: MODE.speed, cat: CAT && nav.snap(...CAT), eatSpot,
+      st, anims, camera, nav, food, say, spots, seats, speed: MODE.speed, cat: cat?.pos, petSpot: cat && petSpot, eatSpot,
       setAnim: (id) => setAnim(id),
     });
   }
@@ -521,6 +612,9 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
       }
       return;
     }
+    // her cat: she goes and pets it
+    const hitCat = cat && machine && !throwMode && ray.intersectObject(cat.mesh)[0];
+    if (hitCat) { machine.petCat(); return; }
     const hit = ray.intersectObjects(nav.solids, false)[0];
     if (!hit || hit.object.userData.lamp) return;                        // lamps toggle in main.js
     if (hit.point.y > 0.06) {                                            // not the floor: a seat she can jump onto?
@@ -695,6 +789,24 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
     tmpA.set(st.pos.x, y + CHAR_HEIGHT * 0.5, st.pos.y).add(sprite.position);
     const camDist = tmpA.distanceTo(camera.position);
     light.uFishNear.value = Math.max(0.2, (camDist - NEAR_PULL * (1 - up)) / camDist);
+    ARM.uArmOn.value = 0;
+    if (cat) {
+      // Petting it, her arm is drawn in front of it, so her hand lies on its head, and the rest of her just behind it
+      // (ARM); the cat itself at its own depth. Else the cat is in front of her when it is nearer (cat.js).
+      // Her depth scales with one factor for the whole picture, and the camera looks down: her hand, at the bottom of
+      // the picture, is further away than her middle. So both factors are worked out for her feet: the hand comes in
+      // front of the top of the cat's head, the rest of her goes behind the cat's furthest point (its bottom).
+      const at = atCat(), poly = at && petArm?.frames[st.frame];
+      if (poly) {
+        const feet = tmpB.set(st.pos.x, y, st.pos.y).distanceTo(camera.position), k = light.uFishNear.value;
+        light.uFishNear.value = Math.min(k, Math.max(0.2, (cat.distance(cat.height) - 0.06) / feet));
+        ARM.uArmBack.value = Math.min(1, Math.max(k, (cat.distance(0) + 0.05) / feet));
+        ARM.uArmN.value = Math.min(poly.length, 12);
+        for (let i = 0; i < ARM.uArmN.value; i++) ARM.uArmPoly.value[i].set(poly[i][0], poly[i][1]);
+        ARM.uArmOn.value = 1;
+      }
+      cat.update(dt, petting(), up || at ? null : { x: st.pos.x, z: st.pos.y, dist: camDist, drawn: camDist * (1 - light.uFishNear.value) });
+    }
     groundShadow(cur);
     shadows.update(dt, root.position, `${st.anim}:${st.frame}:${st.mirror}:${sprite.rotation.y.toFixed(2)}`);
     updateKey(root.position.x, root.position.y + CHAR_HEIGHT * 0.6, root.position.z);   // the rim's light sum (+ two-tone key)
@@ -757,6 +869,13 @@ export async function createFish({ scene, camera, renderer, world, dof, lights, 
     throwFood: (x, z) => food.throwAt(x, z),
     /** debug: the thrown rice balls (food.js) */
     food,
+    /** her cat (cat.js) and: go and pet it now */
+    cat,
+    petCat: () => machine?.petCat(),
+    /** debug: the uniforms that draw only her arm in front of the cat while she pets it */
+    arm: ARM,
+    /** where she stands to pet it (mirrored or not), and whether she can stand there */
+    petSpot: (mirror = false) => { if (!cat) return null; const p = petSpot(mirror); return { at: p, free: nav.free(...p) }; },
     get state() {
       return { x: +st.pos.x.toFixed(2), z: +st.pos.y.toFixed(2), anim: st.anim, walking: st.path.length > 0, ...(machine ? machine.state : {}) };
     },
