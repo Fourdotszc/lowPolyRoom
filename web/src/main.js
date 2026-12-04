@@ -17,6 +17,7 @@ import { createToon, OUTDOOR_LIGHT_DISTANCE } from './effects/toon.js';
 import { GradePass, GRADE_DEFAULT, cubeFile } from './effects/grade.js';
 import { createGradePanel } from './ui/gradePanel.js';
 import { createFish } from './fish/fish.js';
+import { mergeStatic } from './effects/merge.js';
 
 // ------------------------------------------------------------------------------------------
 // renderer, scene, camera
@@ -276,6 +277,22 @@ function refreshLampGlow() {
   }
 }
 
+/**
+ * Static meshes sharing a material become one (effects/merge.js): about half the draw calls. Kept as they are: what
+ * is shown / hidden as a whole (outside, the walls the camera looks through), the lamps (own materials, clicked),
+ * the swimming fish, see-through things, and what she sits on or is drawn against one by one (fish.js SEATS).
+ */
+const KEEP_OWN = /^(Wall_Front_Upper|Wall_Right_Upper|Ceiling|Ceiling_Cornice|Fish_\d+|Bed_|Knit_Throw|Whale_Plush|Armchair|Desk_Chair)/;
+function mergeRoom() {
+  const outsideSet = new Set(OUTSIDE);
+  const made = mergeStatic(world, (o) => {
+    const top = topOf(o, world).name;
+    return outsideSet.has(top) || KEEP_OWN.test(top) || o.userData.lamp || dof.hidden.includes(o);
+  });
+  renderer.shadowMap.needsUpdate = true;          // the maps were drawn with the originals
+  console.info(`[merge] ${made.reduce((n, m) => n + m.userData.merged.length, 0)} meshes into ${made.length}`);
+}
+
 /** Click: a lamp toggles its light. (The focus of the depth of field is fixed, see VIEWS.webcam.dof.) */
 function setupClicks() {
   const ray = new THREE.Raycaster();
@@ -364,7 +381,8 @@ Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base
   setupClicks();
   createFish({ scene, camera, renderer, world, dof, lights, outsideNames: OUTSIDE, base, outdoorIndoors: shared.outdoorIndoors, rig })
     .then((fish) => updaters.push(fish.update))
-    .catch((err) => console.error('fish:', err));
+    .catch((err) => console.error('fish:', err))
+    .finally(mergeRoom);            // after she has measured the room by its own meshes (floor, seats, armrests)
 
   // the only viewpoint is the physical webcam on the desk: sit just in front of its lens and look at the chair
   const webcam = byName('Webcam');
