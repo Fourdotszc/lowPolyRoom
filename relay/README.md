@@ -21,6 +21,10 @@ viewers' pages (GitHub Pages)  --wss-->  relay (Cloudflare Worker + Durable Obje
 The Workers Free plan is enough: Durable Objects are on it (SQLite storage), and a room with the host online uses a
 small part of the daily requests and duration. Over the limit, connections fail for the rest of the day; nothing is charged.
 
+## Deployed
+
+`wss://whale-room-relay.whale-room-relay.workers.dev` (Worker `whale-room-relay`; `web/src/config.js` RELAY).
+
 ## Deploy (once)
 
 ```bash

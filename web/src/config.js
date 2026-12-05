@@ -261,4 +261,4 @@ export const AO = { on: true, radius: 0.5, intensity: 2.2, bias: 0.08, maxDist: 
  * 'wss://whale-room-relay.<account>.workers.dev'. With a host online (host/room-host.mjs on the owner's computer)
  * everyone watching sees the same her, and their clicks go to the host. Empty: she lives on her own in each page.
  */
-export const RELAY = '';
+export const RELAY = 'wss://whale-room-relay.whale-room-relay.workers.dev';
