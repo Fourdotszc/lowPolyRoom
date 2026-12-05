@@ -16,6 +16,7 @@ import { DofPass } from './effects/dof.js';
 import { createToon, OUTDOOR_LIGHT_DISTANCE } from './effects/toon.js';
 import { GradePass, GRADE_DEFAULT, cubeFile } from './effects/grade.js';
 import { createGradePanel } from './ui/gradePanel.js';
+import { CrtPass, lens } from './effects/crt.js';
 import { createFish } from './fish/fish.js';
 import { mergeStatic } from './effects/merge.js';
 
@@ -68,10 +69,12 @@ const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.in
 composer.addPass(bloom);
 const gradePass = new GradePass(() => dof.source);        // exposure -> flat log picture -> the scene's grade as a 3D LUT -> screen
 composer.addPass(gradePass);
+const crt = new CrtPass();                                 // the security-camera screen: OSD, focus blur, curvature, colour fringes, vignette, noise
+composer.addPass(crt);
 composer.setPixelRatio(renderer.getPixelRatio());
 composer.setSize(window.innerWidth, window.innerHeight);   // the target above starts at 1x1
 
-const state = { view: 'webcam', scene: 'night', rain: true, bloom: true, fog: true, dof: true, ao: AO.on, toon: TOON.on, flat: false, hfov: VIEWS.webcam.hfov, tween: null,
+const state = { view: 'webcam', scene: 'night', rain: true, bloom: true, fog: true, dof: true, ao: AO.on, toon: TOON.on, cctv: true, flat: false, hfov: VIEWS.webcam.hfov, tween: null,
   focus: { ...VIEWS.webcam.dof } };
 // values the current scene (night / dusk / day / fog) hands to the other effects
 const shared = { glow: 1, motes: 0.55, rainOpacity: 0.32, bloom: { strength: BLOOM.strength, threshold: BLOOM.threshold },
@@ -128,6 +131,63 @@ function applyOutside() {
   for (const o of outside) o.visible = show;
   if (rain) rain.visible = show && state.rain;
   scene.fog = show && state.fog ? fog : null;
+}
+
+/**
+ * Zoom: the mouse wheel crops into the camera's own frame (1x ... ZOOM_MAX x), eased. The crop sits where the mouse
+ * is: the mouse at an edge of the screen shows that edge of the full frame, so zoomed in, the mouse moves the view
+ * anywhere within what the camera sees at 1x, and the spot under the mouse stays put while zooming.
+ * While the lens moves the picture drifts out of focus; once it stops, the autofocus hunts: sharp, a touch soft, sharp.
+ */
+const ZOOM_MAX = 4;
+const zoom = { cur: 1, want: 1, blur: 0, settled: 0, hunt: -1, peak: 0, mx: 0.5, my: 0.5, cx: 0.5, cy: 0.5, cropped: false };
+const aimNdc = new THREE.Vector2();
+function zoomAim(e) {                              // where the mouse points in the render (0..1, y down), through the curved screen
+  lens.toScene(aimNdc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1));
+  zoom.mx = THREE.MathUtils.clamp(aimNdc.x * 0.5 + 0.5, 0, 1);
+  zoom.my = THREE.MathUtils.clamp(0.5 - aimNdc.y * 0.5, 0, 1);
+}
+window.addEventListener('pointermove', zoomAim);
+renderer.domElement.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  zoomAim(e);
+  if (zoom.cur < 1.001) { zoom.cx = zoom.mx; zoom.cy = zoom.my; }   // from 1x: start right at the mouse
+  const step = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;          // lines -> pixels
+  const want = THREE.MathUtils.clamp(zoom.want * Math.exp(-step * 0.0025), 1, ZOOM_MAX);
+  if (want === zoom.want) return;
+  zoom.want = want;
+  zoom.settled = 0;
+  zoom.hunt = -1;
+}, { passive: false });
+
+function updateZoom(dt) {
+  const gap = Math.log(zoom.want / zoom.cur);
+  if (Math.abs(gap) > 1e-4) zoom.cur *= Math.exp(gap * (1 - Math.exp(-dt * 14)));
+  else zoom.cur = zoom.want;
+  const k = 1 - Math.exp(-dt * 10);               // the crop follows the mouse quickly but not rigidly
+  zoom.cx += (zoom.mx - zoom.cx) * k;
+  zoom.cy += (zoom.my - zoom.cy) * k;
+  const W = window.innerWidth, H = window.innerHeight;
+  if (zoom.cur > 1.0005) {
+    const w = W / zoom.cur, h = H / zoom.cur;
+    camera.setViewOffset(W, H, (W - w) * zoom.cx, (H - h) * zoom.cy, w, h);
+    zoom.cropped = true;
+  } else if (zoom.cropped) {
+    camera.clearViewOffset();
+    zoom.cropped = false;
+  }
+
+  if (zoom.hunt < 0) {
+    if (zoom.want === zoom.cur && zoom.blur === 0) return;
+    zoom.blur = Math.min(1, zoom.blur + dt * 9);                      // losing focus while the lens moves
+    zoom.settled = Math.abs(gap) < 0.03 ? zoom.settled + dt : 0;
+    if (zoom.settled > 0.05) { zoom.hunt = 0; zoom.peak = zoom.blur; }
+    return;
+  }
+  zoom.hunt += dt;                                                    // focus hunting: a quick damped bounce down to sharp
+  const t = zoom.hunt, END = Math.PI * 3 / 16;                       // ~0.6 s
+  zoom.blur = t >= END ? 0 : zoom.peak * Math.exp(-6 * t) * (0.5 + 0.5 * Math.cos(t * 16));
+  if (t >= END) zoom.hunt = -1;
 }
 
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
@@ -301,7 +361,7 @@ function setupClicks() {
   renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
   renderer.domElement.addEventListener('pointerup', (e) => {
     if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;   // it was a drag
-    ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+    lens.toScene(ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1));
     ray.setFromCamera(ndc, camera);
     const shown = (o) => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
     const hit = ray.intersectObject(world, true).find((h) => h.object.isMesh && shown(h.object) && !dof.hidden.includes(h.object));
@@ -406,7 +466,7 @@ Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base
 
   renderer.shadowMap.needsUpdate = true;
   document.getElementById('loading').classList.add('hidden');
-  window.__room = { scene, camera, rig, renderer, composer, dof, lights, state, setView, setScene, atmosphere, toon, gradePass, gradePanel, setPixelRatio };   // handy in the dev console
+  window.__room = { scene, camera, rig, renderer, composer, dof, crt, zoom, lights, state, setView, setScene, atmosphere, toon, gradePass, gradePanel, setPixelRatio };   // handy in the dev console
 }).catch((err) => {
   document.querySelector('#loading > div').textContent = '加载失败：' + (err.message || err);
   console.error(err);
@@ -446,10 +506,13 @@ renderer.setAnimationLoop(() => {
     applyFov();
     if (tw.t >= 1) { state.tween = null; applyOutside(); }
   }
-  const follow = 1 - Math.exp(-dt * 1.6);                              // slow, eased turn toward the mouse
-  rig.yaw += (rig.wantYaw - rig.yaw) * follow;
-  rig.pitch += (rig.wantPitch - rig.pitch) * follow;
+  if (zoom.want === 1 && !zoom.cropped) {         // zoomed in, the camera holds still: the zoom's crop follows the mouse instead
+    const follow = 1 - Math.exp(-dt * 1.6);                            // slow, eased turn toward the mouse
+    rig.yaw += (rig.wantYaw - rig.yaw) * follow;
+    rig.pitch += (rig.wantPitch - rig.pitch) * follow;
+  }
   aimCamera();
+  updateZoom(dt);
   for (const u of updaters) u(t);
   if (atmosphere) atmosphere.update(dt);
   if (motes) motes.material.uniforms.uStrength.value = shared.motes;
@@ -468,6 +531,8 @@ renderer.setAnimationLoop(() => {
   bloom.threshold = shared.bloom.threshold;
   gradePass.setGrade(shared.grade, shared.fishGrade);
   gradePass.flat = state.flat;
+  if (crt.enabled !== state.cctv) crt.enabled = lens.on = state.cctv;
+  crt.blur = zoom.blur;
   renderer.info.reset();
   composer.render();
 
@@ -576,9 +641,11 @@ const gradePanel = createGradePanel({
     `whale-room-${name}${target === 'fish' ? '-fish' : ''}.cube`),
   saveFlat(name) {                                 // render one flat frame and save it before the browser clears the canvas
     gradePass.flat = true;
+    crt.enabled = false;                           // the bare flat picture, without the camera screen
     composer.render();
     renderer.domElement.toBlob((blob) => download(blob, `whale-room-${name}-flat.png`), 'image/png');
     gradePass.flat = state.flat;
+    crt.enabled = state.cctv;
   },
 });
 // The desk is a tool for setting the grades, not part of the room: the published build leaves its button out

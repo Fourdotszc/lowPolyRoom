@@ -182,12 +182,13 @@ export class DofPass extends Pass {
     // every neighbour v above p's surface (towards n) and within the radius occludes it, the more the steeper.
     this.ao = { radius: ao.radius ?? 0.35, intensity: ao.intensity ?? 1, bias: ao.bias ?? 0.08, maxDist: ao.maxDist ?? 20 };
     this.aoMaterial = new THREE.ShaderMaterial({
-      uniforms: { ...shared, uProj: { value: new THREE.Vector2(1, 1) }, uFullTexel: { value: new THREE.Vector2(1, 1) },
+      uniforms: { ...shared, uProj: { value: new THREE.Vector2(1, 1) }, uProjOff: { value: new THREE.Vector2() }, uFullTexel: { value: new THREE.Vector2(1, 1) },
         uRadius: { value: 0.35 }, uIntensity: { value: 1 }, uBias: { value: 0.08 }, uMaxDist: { value: 20 } },
       vertexShader: VERT,
       fragmentShader: COMMON + /* glsl */ `
-        uniform vec2 uProj, uFullTexel; uniform float uRadius, uIntensity, uBias, uMaxDist;
-        vec3 viewPos(vec2 uv, float z) { return vec3((uv * 2.0 - 1.0) / uProj * z, -z); }
+        uniform vec2 uProj, uProjOff, uFullTexel; uniform float uRadius, uIntensity, uBias, uMaxDist;
+        // uProjOff: the off-centre part of the projection (the zoom crops the frame off-centre, see main.js)
+        vec3 viewPos(vec2 uv, float z) { return vec3((uv * 2.0 - 1.0 + uProjOff) / uProj * z, -z); }
         vec3 viewAt(vec2 uv) { return viewPos(uv, dist(uv)); }
         void main() {
           float z = dist(vUv);
@@ -304,6 +305,7 @@ export class DofPass extends Pass {
     if (this.aoEnabled) {
       const u = this.aoMaterial.uniforms, p = camera.projectionMatrix.elements;
       u.uProj.value.set(p[0], p[5]);
+      u.uProjOff.value.set(p[8], p[9]);
       u.uRadius.value = this.ao.radius;
       u.uIntensity.value = this.ao.intensity;
       u.uBias.value = this.ao.bias;
