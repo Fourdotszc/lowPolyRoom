@@ -41,6 +41,9 @@ Then:
 1. `host/.env` (copy `host/.env.example`): `ROOM_RELAY_URL=wss://whale-room-relay.<your subdomain>.workers.dev` and
    `ROOM_HOST_KEY=` the same key. Never commit it (it is in `.gitignore`).
 2. `node host/room-host.mjs` on the owner's computer (Node 22+, nothing to install). It reconnects by itself.
+   The owner's own setup runs the same host inside her DSH plugin instead (`room.js` there, with copies of
+   `web/src/fish/shared.js` and the clip lengths from `sprites.json`: keep those in step when they change here).
+   Only one host is connected at a time: a new one replaces the old, which then waits 5 minutes before trying again.
 3. `web/src/config.js`: `RELAY = 'wss://whale-room-relay.<your subdomain>.workers.dev'`, push to main: Pages
    publishes the page, which now goes live whenever the host is online.
 

@@ -260,8 +260,10 @@ function connect() {
   ws.addEventListener('close', (e) => {
     open = false;
     // (a refused key shows as 1006 here: the relay answered 401 instead of opening the connection)
-    log(`relay connection closed (${e.code}${e.reason ? ` ${e.reason}` : ''}), again in ${retry / 1000} s`);
-    setTimeout(connect, retry);
+    // replaced by another host (4000): there is only one at a time, so wait long instead of taking it back at once
+    const wait = e.code === 4000 ? 5 * 60_000 : retry;
+    log(`relay connection closed (${e.code}${e.reason ? ` ${e.reason}` : ''}), again in ${wait / 1000} s`);
+    setTimeout(connect, wait);
     retry = Math.min(retry * 2, 60000);
   });
   ws.addEventListener('error', () => {});           // 'close' follows
