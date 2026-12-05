@@ -20,7 +20,13 @@ import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
  *   curvature / barrel distortion  the screen bulges: the picture is pulled in toward the edges, the corners go black
  *   chromatic aberration           red / blue drift apart toward the edges
  *   vignette                       darker toward the edges
- *   noise / flicker                grain, faint scanlines, a slow rolling band, a small brightness wobble
+ *   auto exposure                  a tiny pass meters the picture (centre-weighted) into a 1x1 target and adapts to it,
+ *                                  stopping down fast when it gets brighter and opening up slowly when it gets darker:
+ *                                  turn to the lamp and the room sinks, turn away and it comes back
+ *   sensor                         the gain from the exposure, the shadows crushed onto a dirty dark floor, highlights
+ *                                  bleaching to white and clipping flat; noise grows in the dark and with the gain,
+ *                                  with colour speckles in the shadows
+ *   noise / flicker                faint scanlines, a slow rolling band, a small brightness wobble
  *
  * `lens` maps between where something is on the screen and where it is in the undistorted render, so that clicks
  * and things placed over the picture (her speech bubble) still line up with the room.
@@ -36,6 +42,13 @@ export const CRT = {
   breathing: 0.008,     // the picture grows / shrinks this much as the focus moves (focus breathing)
   bokeh: 4,             // out of focus, bright spots weigh this much more: they spread into bright discs
   bokehRim: 0.6,        // the discs' rims this much brighter than their middles
+  // auto exposure: gain = (key / metered) ^ strength, within [min, max]; seconds to adapt to a darker / brighter view.
+  // The key is per scene, what the meter reads at the scene's own view, so each grade is left as it was made there
+  exposure: { keys: { night: 0.26, dusk: 0.41, day: 0.42, fog: 0.35 }, key: 0.3, strength: 0.85, min: 0.55, max: 1.8, open: 1.6, close: 0.45 },
+  black: 0.035,         // the sensor's black clip: shadow detail below this is gone ...
+  pedestal: 0.028,      // ... and black sits this far up, a dirty dark grey rather than black
+  bleach: 0.75,         // near clipping, colours wash toward white this much
+  chromaNoise: 0.7,     // colour speckles in the shadows, relative to the grain
 };
 
 const ZOOM = 1 / (1 + CRT.curve);    // the middle of each edge stays on the edge
@@ -296,6 +309,31 @@ export class CrtPass extends Pass {
     this.stats = null;                             // { fps, tris (thousands), calls, pr }, shown in the bottom corners
     this.panels = null;                            // { left, right }: the data panels down the sides (see drawPanels)
     this.osd = new Osd();
+    this.metered = 0;                              // when the exposure was last metered (ms)
+    this.exposureKey = CRT.exposure.key;           // the brightness the auto exposure aims for (set from outside, per scene)
+    // the auto exposure meter: centre-weighted average brightness (in linear light) of the picture, adapted over time, in a 1x1
+    // float target (two, ping-ponged: each frame reads the last one)
+    this.meter = [0, 1].map(() => new THREE.WebGLRenderTarget(1, 1, { type: THREE.FloatType, depthBuffer: false }));
+    this.meterMaterial = new THREE.ShaderMaterial({
+      uniforms: { tDiffuse: { value: null }, tPrev: { value: null }, uOpen: { value: 0 }, uClose: { value: 0 } },
+      vertexShader: /* glsl */ `void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }`,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tDiffuse, tPrev; uniform float uOpen, uClose;
+        void main() {
+          float s = 0.0, ws = 0.0;
+          for (int i = 0; i < 12; i++) for (int j = 0; j < 12; j++) {
+            vec2 p = (vec2(float(i), float(j)) + 0.5) / 12.0;
+            float w = exp(-dot(p - 0.5, p - 0.5) * 6.0);        // centre-weighted, like a camera's meter
+            vec3 c = texture2D(tDiffuse, p).rgb;
+            s += pow(dot(c, vec3(0.3, 0.59, 0.11)), 2.2) * w; ws += w;   // in linear light: a lamp pulls hard
+          }
+          float now = pow(s / ws, 1.0 / 2.2), prev = texture2D(tPrev, vec2(0.5)).r;
+          gl_FragColor = vec4(prev <= 0.0 ? now : mix(prev, now, now > prev ? uClose : uOpen), 0.0, 0.0, 1.0);
+        }`,
+      depthTest: false, depthWrite: false,
+    });
+    this.meterQuad = new FullScreenQuad(this.meterMaterial);
+    const ae = CRT.exposure;
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         tDiffuse: { value: null }, tOsd: { value: this.osd.texture }, tTc: { value: this.osd.tcTexture }, uTcRect: { value: this.osd.tcRect },
@@ -303,11 +341,13 @@ export class CrtPass extends Pass {
         uAf: { value: this.af }, uAfColor: { value: this.afColor }, uZoomMark: { value: new THREE.Vector4() },
         uCurve: { value: CRT.curve }, uZoom: { value: ZOOM }, uAberration: { value: CRT.aberration },
         uVignette: { value: CRT.vignette }, uNoise: { value: CRT.noise }, uScan: { value: CRT.scanlines }, uFlicker: { value: CRT.flicker },
+        tExposure: { value: this.meter[0].texture }, uKey: { value: CRT.exposure.key },
       },
       vertexShader: /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
       fragmentShader: /* glsl */ `
         uniform sampler2D tDiffuse, tOsd, tTc; uniform vec4 uTcRect, uAf, uAfColor, uZoomMark; uniform vec2 uRes, uMotion, uShake;
         uniform float uTime, uBlur, uCurve, uZoom, uAberration, uVignette, uNoise, uScan, uFlicker;
+        uniform sampler2D tExposure; uniform float uKey;
         varying vec2 vUv;
 
         float hash(vec2 p) { p = fract(p * vec2(443.897, 441.423)); p += dot(p, p.yx + 19.19); return fract((p.x + p.y) * p.x); }
@@ -391,6 +431,24 @@ export class CrtPass extends Pass {
           float v = 1.0 - uVignette * pow(dot(c * vec2(0.85, 1.0), c * vec2(0.85, 1.0)) * 0.5, 1.4);
           col *= clamp(v, 0.0, 1.0);
 
+          // the sensor. The auto exposure's gain ...
+          float metered = max(texture2D(tExposure, vec2(0.5)).r, 1e-3);
+          float gain = clamp(pow(uKey / metered, ${ae.strength.toFixed(3)}), ${ae.min.toFixed(3)}, ${ae.max.toFixed(3)});
+          col *= gain;
+          // ... highlights washing out to white, then clipping flat ...
+          float peak = max(max(col.r, col.g), col.b);
+          col = min(mix(col, vec3(peak), smoothstep(0.8, 1.05, peak) * ${CRT.bleach.toFixed(3)}), 1.0);
+          // ... the shadows crushed onto a dirty dark floor ...
+          col = ${CRT.pedestal.toFixed(4)} + (1.0 - ${CRT.pedestal.toFixed(4)}) * max(col - ${CRT.black.toFixed(4)}, 0.0) / (1.0 - ${CRT.black.toFixed(4)});
+          // ... and noise: worst in the dark and the more it amplifies, colour speckles in the shadows, in cells of
+          // about one pixel of a 1080-line camera
+          float luma = dot(col, vec3(0.3, 0.59, 0.11));
+          vec2 cell = floor(gl_FragCoord.xy / max(1.0, uRes.y / 1080.0)) + fract(uTime * 7.31) * 913.0;
+          float dark = (1.0 - luma) * (1.0 - luma);
+          float amp = uNoise * (0.3 + 1.3 * dark) * sqrt(gain);
+          vec3 speck = vec3(hash(cell + 1.7), hash(cell + 5.3), hash(cell + 9.1)) - 0.5;
+          col += (hash(cell) - 0.5) * amp + speck * amp * ${CRT.chromaNoise.toFixed(3)} * dark;
+
           // the OSD, burned in: same warp (no colour fringes), now and then a little dimmer
           float dim = 1.0 - 0.16 * step(0.94, hash(vec2(floor(uTime * 9.0), 3.0)));
           vec4 o = osd(uv), f = afBox(uv), m = zoomMark(uv);
@@ -403,9 +461,7 @@ export class CrtPass extends Pass {
           float band = smoothstep(0.0, 0.08, 0.08 - abs(fract(vUv.y * 0.6 - uTime * 0.07) - 0.5)) * 0.035;
           col = col * scan + band;
 
-          // grain (changes every frame) and a small brightness flicker
-          float n = hash(gl_FragCoord.xy + fract(uTime * 7.31) * 913.0) - 0.5;
-          col += n * uNoise;
+          // a small brightness flicker
           col *= 1.0 + uFlicker * (sin(uTime * 61.0) * 0.5 + (hash(vec2(floor(uTime * 24.0), 7.0)) - 0.5));
 
           gl_FragColor = vec4(clamp(col, 0.0, 1.0) * rim, 1.0);
@@ -427,13 +483,35 @@ export class CrtPass extends Pass {
     u.uZoomMark.value.set(this.osd.zoomX(Math.min(this.zoom, this.zoomMax)) / W, 1 - zs.tip / H,
       zs.markW / 2 / W, zs.markH / H);
     u.tDiffuse.value = readBuffer.texture;
+    // meter the exposure: blend toward this frame's brightness, at the rate for the direction it moved
+    const dt = Math.min(0.1, (now - (this.metered || now)) / 1000);
+    this.metered = now;
+    const [prev, next] = this.meter;
+    const mu = this.meterMaterial.uniforms;
+    mu.tDiffuse.value = readBuffer.texture; mu.tPrev.value = prev.texture;
+    mu.uOpen.value = 1 - Math.exp(-dt / CRT.exposure.open); mu.uClose.value = 1 - Math.exp(-dt / CRT.exposure.close);
+    renderer.setRenderTarget(next);
+    this.meterQuad.render(renderer);
+    this.meter = [next, prev];
+    u.tExposure.value = next.texture;
+    u.uKey.value = this.exposureKey;
     u.uTime.value = now / 1000 % 1000;
     u.uBlur.value = this.blur;
     renderer.setRenderTarget(this.renderToScreen ? null : writeBuffer);
     this.quad.render(renderer);
   }
 
+  /** Debug: the metered brightness and the gain it gives (reads the GPU back; not for every frame). */
+  exposure(renderer) {
+    const px = new Float32Array(4);
+    renderer.readRenderTargetPixels(this.meter[0], 0, 0, 1, 1, px);
+    const ae = CRT.exposure;
+    return { metered: px[0], gain: Math.min(ae.max, Math.max(ae.min, (this.exposureKey / Math.max(px[0], 1e-3)) ** ae.strength)) };
+  }
+
   dispose() {
+    for (const t of this.meter) t.dispose();
+    this.meterMaterial.dispose(); this.meterQuad.dispose();
     this.osd.dispose();
     this.material.dispose();
     this.quad.dispose();

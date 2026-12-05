@@ -16,7 +16,8 @@ import { DofPass } from './effects/dof.js';
 import { createToon, OUTDOOR_LIGHT_DISTANCE } from './effects/toon.js';
 import { GradePass, GRADE_DEFAULT, cubeFile } from './effects/grade.js';
 import { createGradePanel } from './ui/gradePanel.js';
-import { CrtPass, lens } from './effects/crt.js';
+import { CrtPass, CRT, lens } from './effects/crt.js';
+import { CodecPass } from './effects/codec.js';
 import { createFish } from './fish/fish.js';
 import { mergeStatic } from './effects/merge.js';
 
@@ -72,6 +73,8 @@ const gradePass = new GradePass(() => dof.source);        // exposure -> flat lo
 composer.addPass(gradePass);
 const crt = new CrtPass();                                 // the security-camera screen: OSD, focus blur, curvature, colour fringes, vignette, noise
 composer.addPass(crt);
+const codec = new CodecPass();                             // ... and its video stream: sharpening halos, colour bleed, blocks
+composer.addPass(codec);
 composer.setPixelRatio(renderer.getPixelRatio());
 composer.setSize(window.innerWidth, window.innerHeight);   // the target above starts at 1x1
 
@@ -728,7 +731,7 @@ Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base
 
   renderer.shadowMap.needsUpdate = true;
   document.getElementById('loading').classList.add('hidden');
-  window.__room = { scene, camera, rig, renderer, composer, dof, crt, zoom, lights, state, setView, setScene, atmosphere, toon, gradePass, gradePanel, setPixelRatio };   // handy in the dev console
+  window.__room = { scene, camera, rig, renderer, composer, dof, crt, codec, zoom, lights, state, setView, setScene, atmosphere, toon, gradePass, gradePanel, setPixelRatio };   // handy in the dev console
 }).catch((err) => {
   document.querySelector('#loading > div').textContent = '加载失败：' + (err.message || err);
   console.error(err);
@@ -836,7 +839,12 @@ renderer.setAnimationLoop(() => {
   bloom.threshold = shared.bloom.threshold;
   gradePass.setGrade(shared.grade, shared.fishGrade);
   gradePass.flat = state.flat;
-  if (crt.enabled !== state.cctv) crt.enabled = lens.on = state.cctv;
+  if (crt.enabled !== state.cctv) crt.enabled = codec.enabled = lens.on = state.cctv;
+  crt.exposureKey += ((CRT.exposure.keys[state.scene] ?? CRT.exposure.key) - crt.exposureKey) * (1 - Math.exp(-dt / 0.8));
+  {                                                // the stream breaks up while the picture moves, and takes a moment to recover
+    const m = Math.min(1, zoom.motion.length() * 80 + (zoom.zooming ? 0.6 : 0));
+    codec.motion += (m - codec.motion) * (1 - Math.exp(-dt * (m > codec.motion ? 12 : 2.5)));
+  }
   crt.blur = zoom.blur;
   crt.motion.copy(zoom.motion);
   crt.shake.copy(zoom.shake);
@@ -954,11 +962,11 @@ const gradePanel = createGradePanel({
     `whale-room-${name}${target === 'fish' ? '-fish' : ''}.cube`),
   saveFlat(name) {                                 // render one flat frame and save it before the browser clears the canvas
     gradePass.flat = true;
-    crt.enabled = false;                           // the bare flat picture, without the camera screen
+    crt.enabled = codec.enabled = false;           // the bare flat picture, without the camera screen
     composer.render();
     renderer.domElement.toBlob((blob) => download(blob, `whale-room-${name}-flat.png`), 'image/png');
     gradePass.flat = state.flat;
-    crt.enabled = state.cctv;
+    crt.enabled = codec.enabled = state.cctv;
   },
 });
 // The desk is a tool for setting the grades, not part of the room: the published build leaves its button out
