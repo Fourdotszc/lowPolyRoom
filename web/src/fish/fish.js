@@ -870,8 +870,29 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
     CONTACT.uContactAxes.value.set(ax / ra, az / ra, -az / rb, ax / rb);
   }
 
+  // Where her face is, for the security camera's face detection (main.js): the middle of it in the world (into
+  // `out`), and about how big it is (metres). From the picture she shows now: the top of it is the top of her head,
+  // the face a little below (standing: forehead ~0.78, chin ~0.5 of her height; lower poses squeeze it in).
+  const FACE_DROP = 0.36, FACE_SIZE = 0.3;           // standing heights: its middle below the top of her head; its size
+  function faceOf(out) {
+    const a = anims[st.anim];
+    const [l, t, r, b] = a.box || [0, -meta.frameH * charFrac, 0, 0];
+    const bx = a.boxes?.[st.frame] || [0, 0, 1, 1];
+    const top = -(t + bx[1] * (b - t)) * MPC, bottom = -(t + bx[3] * (b - t)) * MPC;
+    const tall = Math.max(top - bottom, 0.05);
+    // lying / prone her head is at the left end of the picture (before mirroring): the lower, the further left
+    const low = THREE.MathUtils.smoothstep(0.85 - tall / CHAR_HEIGHT, 0, 0.2);
+    const across = 0.5 - 0.23 * low;
+    out.set((l + (bx[0] + (bx[2] - bx[0]) * across) * (r - l)) * MPC, top - Math.min(FACE_DROP * CHAR_HEIGHT, tall * 0.4), 0);
+    sprite.updateWorldMatrix(true, false);
+    sprite.localToWorld(out);
+    return Math.min(FACE_SIZE * CHAR_HEIGHT, tall * 0.7) * Math.abs(sprite.scale.y);
+  }
+
   const api = {
     spots: Object.keys(spots),
+    /** where her face is: its middle into `out` (world), returns its size (metres) */
+    face: (out) => faceOf(out),
     goTo: (where) => {
       if (!machine) return goTo(where);
       const to = typeof where === 'string' ? spots[where] : where;
