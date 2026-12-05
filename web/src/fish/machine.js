@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { POSES, ONE_SHOTS, SIT_SHOTS, plan, pickWhim, restTime, pokeReaction, LINES, ALLOWED } from './shared.js';
 
 /**
  * Animation state machine for the new (NewSetting.png) character, in the spirit of a Unity Animator Controller.
@@ -10,7 +11,7 @@ import * as THREE from 'three';
  *
  * Asking for a state (`request`) runs a breadth-first search over (pose, place) and queues the shortest chain of
  * clips: from asleep on the bed to walking across the room is wake_up -> sit_up -> jump_down -> walk. Clicks, the
- * rice balls and her own whims (BEHAVIOUR) all go through it, so she never pops from one pose to another.
+ * rice balls and her own whims (shared.js BEHAVIOUR) all go through it, so she never pops from one pose to another.
  *
  * Facing: one clip per turn; the other direction is the same clip mirrored (st.mirror). Walking picks front / back
  * walk from the direction on screen and turns (turn_lr, turn_to_back...) instead of flipping the sprite.
@@ -18,45 +19,7 @@ import * as THREE from 'three';
  * (`air` frames in sprites.json).
  */
 
-export const POSES = {
-  stand: { idle: 'new_idle', view: 'front' },
-  back: { idle: null, view: 'back' },          // only on the way somewhere: she turns to the front when she stops
-  back_diag: { idle: null, view: 'diag' },     // three-quarter back (away and to the left): walking diagonally away
-  sit: { idle: 'new_sit_idle' },
-  lie: { idle: 'new_lie_idle' },
-  prone: { idle: null },                       // only for the phone: she rolls back onto her side afterwards
-  sleep: { idle: 'new_sleep' },
-  hold_stand: { idle: 'new_phone_stand' },
-  hold_sit: { idle: 'new_phone_sit' },
-  hold_prone: { idle: 'new_phone_prone' },
-};
-
-// places where each pose may happen
-const ANYWHERE = ['floor', 'bed', 'sofa', 'chair'];
-const LYING = ['floor', 'bed'];
-export const ALLOWED = {
-  stand: ['floor'], back: ['floor'], back_diag: ['floor'], hold_stand: ['floor'],
-  sit: ANYWHERE, hold_sit: ANYWHERE,
-  lie: LYING, prone: LYING, sleep: LYING, hold_prone: LYING,
-};
-
-// [from, to, clip]: in every place both poses are allowed in
-export const EDGES = [
-  ['stand', 'sit', 'new_sit_down'], ['sit', 'stand', 'new_stand_up'],
-  ['stand', 'lie', 'new_lie_down_stand'], ['lie', 'stand', 'new_get_up'],
-  ['sit', 'lie', 'new_lie_down'], ['lie', 'sit', 'new_sit_up'],
-  ['lie', 'sleep', 'new_fall_asleep'], ['sleep', 'lie', 'new_wake_up'],
-  ['lie', 'prone', 'new_roll_prone'], ['prone', 'lie', 'new_roll_side'],
-  ['stand', 'hold_stand', 'new_phone_out_stand'], ['hold_stand', 'stand', 'new_phone_in_stand'],
-  ['sit', 'hold_sit', 'new_phone_out_sit'], ['hold_sit', 'sit', 'new_phone_in_sit'],
-  ['prone', 'hold_prone', 'new_phone_out_prone'], ['hold_prone', 'prone', 'new_phone_in_prone'],
-  ['stand', 'back', 'new_turn_to_back'], ['back', 'stand', 'new_turn_to_front'],
-  ['back', 'back_diag', 'new_turn_back_to_diag'], ['back_diag', 'back', 'new_turn_diag_to_back'],
-];
-// standing one-shots: stand -> stand
-export const ONE_SHOTS = { hop: 'new_hop', petted: 'new_petted', pinched: 'new_pinched', eat: 'new_eat', pet_cat: 'new_pet_cat' };
-// seated one-shots: sit -> sit, wherever she sits (floor, bed, sofa, chair)
-export const SIT_SHOTS = { sit_petted: 'new_sit_petted', sit_pinched: 'new_sit_pinched' };
+export { POSES, ALLOWED, EDGES, ONE_SHOTS, SIT_SHOTS, plan } from './shared.js';
 const WALK = { front: 'new_walk', back: 'new_walk_back', diag: 'new_walk_back_diag' };
 const POSE_OF_VIEW = { front: 'stand', back: 'back', diag: 'back_diag' };
 
@@ -77,26 +40,6 @@ const JUMP_APEX = 0.1;   // metres: how far above the higher end (floor or seat)
 
 /** A jump clip's frames in the air: [takeoff, landing] (sprites.json `air`, measured by scripts/build_sprites.py). */
 export const airFrames = (a) => a.air || [Math.round(a.frames * 0.25), Math.round(a.frames * 0.6)];
-
-/** Shortest chain of clips from (pose, place) to a pose (optionally in a given place), staying in one place. */
-export function plan(from, place, to) {
-  const key = (p) => p;
-  const prev = new Map([[key(from), null]]);
-  const queue = [from];
-  while (queue.length) {
-    const p = queue.shift();
-    if (p === to) break;
-    for (const [a, b, clip] of EDGES) {
-      if (a !== p || prev.has(b) || !ALLOWED[b].includes(place) || !ALLOWED[a].includes(place)) continue;
-      prev.set(b, { from: a, clip });
-      queue.push(b);
-    }
-  }
-  if (!prev.has(to)) return null;
-  const steps = [];
-  for (let p = to; prev.get(p); p = prev.get(p).from) steps.unshift({ clip: prev.get(p).clip, to: p });
-  return steps;
-}
 
 /**
  * The controller. `ctx`: { st, anims, setAnim(id), camera, nav, spots, seats, food, say, speed, cat, petSpot, eatSpot }.
@@ -347,61 +290,57 @@ export function createMachine(ctx) {
     } else st.pos.addScaledVector(d, step / len);
   }
 
-  // --- her own will --------------------------------------------------------------------------------------------
-  const BEHAVIOUR = {
-    // state: [[weight, action], ...]
-    'stand/floor': [[30, () => wander()], [10, () => doPose('sit')], [5, () => doPose('lie')],
-      [10, () => doPose('hold_stand')], [4, () => oneShot('hop')], [9, () => sitOn('bed')], [9, () => sitOn('sofa')],
-      [6, () => sitOn('chair')], [ctx.cat ? 5 : 0, () => petCat()]],
-    'sit/floor': [[35, () => doPose('stand')], [30, () => doPose('hold_sit')], [15, () => doPose('lie')], [20, null]],
-    'sit/seat': [[35, () => doPose('hold_sit')], [30, () => replace(toFloorStanding())], [20, null]],
-    'sit/bed': [[30, () => doPose('hold_sit')], [25, () => doPose('lie')], [25, () => replace(toFloorStanding())], [20, null]],
-    'lie/any': [[30, () => doPose('sleep')], [30, () => doPose('hold_prone')], [20, () => doPose('sit')],
-      [20, () => doPose(st.place === 'floor' ? 'stand' : 'sit')]],
-    'sleep/any': [[100, () => doPose('lie')]],
-    'hold_stand/floor': [[100, () => doPose('stand')]],
-    'hold_sit/any': [[100, () => doPose('sit')]],
-    'hold_prone/any': [[100, () => doPose('prone')]],
-  };
-  const REST_TIME = { sleep: [25, 45], hold_stand: [8, 16], hold_sit: [8, 16], hold_prone: [10, 18], lie: [8, 16] };
+  // --- her own will (shared.js BEHAVIOUR) ------------------------------------------------------------------------
+  // While the page is live (ctx.live(): a host decides for her, see fish.js), she has no will of her own here: no
+  // whims, no going for rice balls by herself; the host's commands come in through act() and seekFood(item).
+  const live = () => !!ctx.live?.();
 
   function wander() {
     const names = Object.keys(ctx.spots).filter((n) => Math.hypot(ctx.spots[n][0] - st.pos.x, ctx.spots[n][1] - st.pos.y) > 0.5);
     const [x, z] = ctx.spots[pick(names)];
-    goTo(x, z);
+    return goTo(x, z);
   }
   // She stands behind the cat facing front (ctx.petSpot: where her hand lands on its head on screen), mirrored the
   // way she walks there, crouches and pets it.
   function petCat() {
-    if (!ctx.cat) return;
+    if (!ctx.cat) return false;
     const [x, z] = ctx.cat;
     tmpA.set(x, 0, z).project(camera);
     tmpB.set(st.pos.x, 0, st.pos.y).project(camera);
     const mirror = tmpA.x > tmpB.x;                // walking right on screen: the front walk is mirrored
     const spot = ctx.petSpot ? ctx.petSpot(mirror) : [x, z - 0.4];
     const to = nav.snap(...spot);
-    if (!to) return;
+    if (!to) return false;
     replace([...toFloorStanding(), { walk: to, exact: spot, reach: 0.3 }, { face: 'front', mirror },
-      clipItem(ONE_SHOTS.pet_cat, { to: 'stand', onEnd: () => say(pick(['乖猫猫～', '摸摸头', '喵～'])) })]);
+      clipItem(ONE_SHOTS.pet_cat, { to: 'stand', onEnd: () => say(pick(LINES.cat)) })]);
+    return true;
   }
-  function whim() {
-    const seat = st.place === 'floor' ? 'floor' : (st.place === 'bed' ? 'bed' : 'seat');
-    const table = BEHAVIOUR[`${st.pose}/${seat}`] || BEHAVIOUR[`${st.pose}/any`] || [];
-    const total = table.reduce((s, [w]) => s + w, 0);
-    let r = Math.random() * total;
-    for (const [w, fn] of table) { if ((r -= w) < 0) { fn?.(); return; } }
+
+  /** Do one of the shared actions (shared.js): { do: 'wander' | 'go' | 'pose' | 'shot' | 'sit' | 'cat' | 'floor' | 'up' }. */
+  function act(a) {
+    switch (a?.do) {
+      case 'wander': return wander();
+      case 'go': return goTo(a.x, a.z);
+      case 'pose': return doPose(a.pose);
+      case 'shot': return oneShot(a.name);
+      case 'sit': return sitOn(a.seat);
+      case 'cat': return petCat();
+      case 'floor': replace(toFloorStanding()); return true;
+      case 'up': return doPose(st.place === 'floor' ? 'stand' : 'sit');
+      default: return false;
+    }
   }
 
   function update(dt) {
     if (st.cur?.walk && st.cur.path) walkStep(dt);
-    if (!st.cur) {
+    if (!st.cur && !live()) {
       st.restFor += dt;
       if (food.nearest(st.pos.x, st.pos.y) && !st.goingForFood) seekFood();
       else if (st.restFor > st.restAfter) {
         st.restFor = 0;
-        const [a, b] = REST_TIME[st.pose] || [6, 14];
-        st.restAfter = rand(a, b);
-        whim();
+        st.restAfter = rand(...restTime(st.pose));
+        const w = pickWhim(st.pose, st.place, { cat: !!ctx.cat });
+        if (w) act(w);
       }
     }
     if (st.lift) {
@@ -410,9 +349,10 @@ export function createMachine(ctx) {
     }
   }
 
-  function seekFood() {
-    const f = food.nearest(st.pos.x, st.pos.y);
-    if (!f) return;
+  /** Go and eat a rice ball: `target` (the host's choice), or the nearest one. */
+  function seekFood(target) {
+    const f = target && food.has(target) ? target : food.nearest(st.pos.x, st.pos.y);
+    if (!f) return false;
     st.goingForFood = true;
     const [x, z] = f.landing;
     // The eat clip starts with the rice ball drawn on the floor at her feet: she stands so that it lies exactly on
@@ -427,37 +367,45 @@ export function createMachine(ctx) {
     }
     const spot = ctx.eatSpot ? ctx.eatSpot(x, z, mirror) : [x + 0.28, z + 0.05];
     const to = nav.snap(...spot);
-    if (!to) { st.goingForFood = false; return; }
+    if (!to) { st.goingForFood = false; return false; }
     replace([...toFloorStanding(), { walk: to, exact: spot }, { face: 'front', mirror }, {
       call: () => {
         st.goingForFood = false;
-        if (!food.has(f)) { seekFood(); return; }
+        if (!food.has(f)) { if (!live()) seekFood(); return; }
         st.queue.unshift(clipItem(ONE_SHOTS.eat, { to: 'stand', onStart: () => food.take(f),
-          onEnd: () => { say(pick(['好吃！', '饭团！', '嗯嗯…还有吗'])); } }));
+          onEnd: () => { say(pick(LINES.ate)); } }));
       },
     }]);
+    return true;
   }
 
   /** A click on her. `part`: 'head' | 'face' | 'body' (from where on the sprite it landed). */
   function clicked(part) {
-    if (st.pose === 'sleep') { doPose('lie'); say(pick(['唔…', '嗯…？', '再睡五分钟…'])); return; }
-    if (st.pose.startsWith('hold_')) { doPose(st.pose.replace('hold_', '')); say(pick(['嗯？', '在看手机啦', '怎么啦'])); return; }
-    const pat = () => pick(['嘿嘿～', '再摸摸', '舒服～']), pinch = () => pick(['唔唔！', '别捏啦…', '嘿嘿']);
-    if (st.pose === 'stand' && !st.cur) {
-      oneShot(part === 'head' ? 'petted' : part === 'face' ? 'pinched' : 'hop');
-      say(part === 'head' ? pat() : part === 'face' ? pinch() : pick(['在呢在呢', '呀！', '干嘛戳我～']));
-      return;
+    const r = pokeReaction(part, st.pose, !!st.cur);
+    const done = r.act ? act(r.act) : true;
+    say(pick(LINES[done ? r.line : 'other']));
+  }
+
+  /**
+   * Put her somewhere at once, in a pose (the host's snapshot when the page goes live): { x, z, pose, place }. Up on a
+   * seat she sits on it, wherever x, z say.
+   */
+  function teleport({ x, z, pose, place }) {
+    st.queue = []; st.cur = null; st.lift = null; st.goingForFood = false;
+    const seat = ctx.seats[place];
+    if (seat) { st.pos.set(seat.x, seat.z); st.y = seat.y; st.place = place; }
+    else {
+      const to = nav.snap(x, z);
+      if (to) st.pos.set(to[0], to[1]);
+      st.y = null; st.place = 'floor';
     }
-    // seated (floor or a seat): the head gets a pat, the face a pinch; while sit_idle plays (a loop, so st.cur is null)
-    if (st.pose === 'sit' && !st.cur && part !== 'body' && oneShot(part === 'head' ? 'sit_petted' : 'sit_pinched')) {
-      say(part === 'head' ? pat() : pinch());
-      return;
-    }
-    say(pick(['嗯？', '在呢', '嘿嘿']));
+    st.pose = POSES[pose] && ALLOWED[pose].includes(st.place) ? pose : st.place === 'floor' ? 'stand' : 'sit';
+    st.restFor = 0;
+    rest();
   }
 
   return {
-    update, clipEnded, goTo, doPose, oneShot, sitOn, clicked, seekFood, petCat, seats: ctx.seats,
+    update, clipEnded, goTo, doPose, oneShot, sitOn, clicked, seekFood, petCat, act, teleport, seats: ctx.seats,
     get busy() { return !!st.cur; },
     get state() { return { pose: st.pose, place: st.place, mirror: st.mirror, clip: st.cur?.clip || (st.cur?.walk ? 'walk' : null), queue: st.queue.map((q) => q.clip || (q.walk ? 'walk' : q.call ? 'call' : q.face)) }; },
   };

@@ -28,6 +28,10 @@
       #fish-bubble.on { opacity: 1; }
       #fish-bubble::after { content: ''; position: absolute; left: 50%; bottom: -6px; margin-left: -6px; border: 6px solid transparent; border-bottom: 0; border-top-color: rgba(255, 255, 255, .92); }
       body.throwing canvas { cursor: crosshair; }
+      /* live (fish/live.js): whether the host on the owner's computer is driving her, and how many are watching */
+      #live { position: fixed; left: 12px; top: 12px; color: rgba(233, 224, 255, .6); font-size: 12px; padding: 4px 10px; border-radius: 10px;
+              background: rgba(20, 16, 48, .4); z-index: 4; pointer-events: none; }
+      #live.on { color: #ffd6e0; background: rgba(120, 30, 70, .45); }
       #stats { position: fixed; right: 12px; top: 12px; color: rgba(233, 224, 255, .6); font: 12px/1.4 ui-monospace, Consolas, monospace; z-index: 4; pointer-events: none; text-align: right; }
     </style>
   </head>
@@ -36,6 +40,7 @@
     <div id="loading"><div>正在加载鲸鱼小屋…</div><div id="bar"><div></div></div></div>
     <div id="hint">桌上摄像头视角 · 滚轮变焦 · 点地板让她走过去 · 点她 · 丢饭团给她吃 · 点击灯可开关</div>
     <div id="stats"></div>
+    <div id="live" hidden></div>
     <div id="ui">
       <button data-scene="night" class="on">夜晚</button>
       <button data-scene="dusk">黄昏</button>

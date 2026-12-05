@@ -5,6 +5,8 @@ import { createFood } from './food.js';
 import { createCat } from './cat.js';
 import { wrapLighting, castShadows, keyLight } from './lighting.js';
 import { createMachine, POSES, airFrames } from './machine.js';
+import { SPOTS, SEAT_SPOTS, CAT, LINES } from './shared.js';
+import { relayUrl, connectLive } from './live.js';
 import { CONTACT } from '../effects/toon.js';
 import { lens } from '../effects/crt.js';
 
@@ -54,10 +56,9 @@ const IDLE = MODE.machine ? POSES.stand.idle : (MODE.alias.idle || 'idle');
 // and covers her where it is nearer the camera, as it would a real person sitting in it. `arms`: armrests (objects of
 // their own in room.glb) of which the one on the camera's side is drawn wholly in front of her while she sits there.
 const SEATS = {
-  bed: { seat: [1.75, -4.75], approach: [1.6, -3.95], parts: /^(Bed_|Knit_Throw|Whale_Plush)/, cushion: /^(Bed_|Knit_Throw)/ },
-  sofa: { seat: [4.12, -4.40], approach: [3.75, -3.85], parts: /^Armchair/, cushion: /^Armchair_(2|Book)/ },
-  chair: { seat: [1.64, -2.12], approach: [1.27, -1.75], parts: /^Desk_Chair/, cushion: /^Desk_Chair_Cushions/,
-    arms: /^Desk_Chair_Arm_/ },
+  bed: { ...SEAT_SPOTS.bed, parts: /^(Bed_|Knit_Throw|Whale_Plush)/, cushion: /^(Bed_|Knit_Throw)/ },
+  sofa: { ...SEAT_SPOTS.sofa, parts: /^Armchair/, cushion: /^Armchair_(2|Book)/ },
+  chair: { ...SEAT_SPOTS.chair, parts: /^Desk_Chair/, cushion: /^Desk_Chair_Cushions/, arms: /^Desk_Chair_Arm_/ },
 };
 // standing / walking, she is drawn as if this much nearer the camera (depth only, lighting.js uFishNear): her flat quad
 // is as wide as her hair, so beside a desk or a shelf it reaches into it and their corners would cut into her
@@ -69,23 +70,15 @@ const FACING = 0.5;          // up on a seat: how far in front of the seat point
 const NORMAL_STRENGTH = 1.5;       // how much the normal maps (scripts/fish_normals.py) bend her lighting; __fish.normals(k)
 const FLAT_NORMAL = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);   // for clips without one
 FLAT_NORMAL.needsUpdate = true;
-// her cat (cat.js; the new character only): [x, z] where it sits. She goes and pets it now and then (machine.js).
+// her cat (cat.js; the new character only): sits at shared.js CAT. She goes and pets it now and then (machine.js).
 // PET_HAND: where her hand rests in the crouched frames of new_pet_cat (canvas px from her feet, y down), and the
 // frames she is crouched over it in: she stands so that this point lands on the top of its head on screen (petSpot).
-const CAT = [4.2, -3.0];
 const PET_HAND = { at: [-12, -4], frames: [6, 58] };
 const ALIAS = MODE.alias;
 const CLICK_REACTIONS = MODE.click;
 
-// Named places in the room (three.js x, z). They are snapped to the nearest walkable cell at load.
-const SPOTS = {
-  房间中间: [3.2, -2.4],
-  椅子旁: [2.45, -2.15],
-  床边: [1.35, -3.95],
-  鱼缸前: [3.1, -5.05],
-  扶手椅旁: [3.25, -3.6],
-  书架前: [4.45, -2.5],               // not right beside her cat (CAT)
-};
+// Named places in the room: shared.js SPOTS (the host wanders her between the same ones). Snapped to the nearest
+// walkable cell at load.
 
 export async function createFish({ scene, camera, renderer, world, dof, lights, outsideNames, base, outdoorIndoors, rig }) {
   const meta = await (await fetch(`${base}fish/sprites.json`)).json();
@@ -530,7 +523,8 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
     }, true);
   }
   food.onLanded = () => {
-    if (machine) { if (!machine.busy) { say(pick(['咦？', '吃的！', '是给我的吗'])); machine.seekFood(); } return; }
+    if (live.on) return;                          // the host saw it thrown: it decides
+    if (machine) { if (!machine.busy) { say(pick(LINES.food)); machine.seekFood(); } return; }
     if (!st.once) { say(pick(['咦？', '吃的！', '是给我的吗'])); seekFood(); }
   };
 
@@ -597,9 +591,75 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
       seats[name] = { x, z, y, approach: ap, parts, points, arms: arms ? armrests(arms) : [] };
     }
     machine = createMachine({
-      st, anims, camera, nav, food, say, spots, seats, get speed() { return MODE.speed * rateOf(st.anim); }, cat: cat?.pos,
+      st, anims, camera, nav, food, spots, seats, get speed() { return MODE.speed * rateOf(st.anim); }, cat: cat?.pos,
       petSpot: cat && petSpot, eatSpot,
+      // live, what she says comes from the host (the same words on every page), not from her clips' own lines
+      say: (text) => { if (!live.on) say(text); },
+      live: () => live.on,
       setAnim: (id) => setAnim(id),
+    });
+  }
+
+  // --- live: the host decides what she does ----------------------------------------------------------------------
+  // With a relay (live.js) and the host (host/room-host.mjs, on the owner's computer) online, the page is live:
+  // everyone watching sees the same her. The host sends what she does (`cmd`: a shared.js action, a line to say, a
+  // rice ball thrown or eaten) and, when a page joins, where she is (`snap`); this page plays that, and its clicks go
+  // to the host instead of to her. No relay, or the host offline: she lives on her own in this page as before.
+  // seq: the host numbers every change of hers (it only grows). A snap newer than the last change this page played
+  // means it missed some (it joined in between): it takes the snap. -1: not in step yet, nothing is played.
+  const live = { on: false, seq: -1, viewers: 0, last: null, send: () => false };
+  const badge = document.getElementById('live');
+  function showLive() {
+    if (!badge) return;
+    badge.hidden = false;
+    badge.classList.toggle('on', live.on);
+    badge.textContent = live.on ? `● 直播中 · ${live.viewers} 人在看` : '○ 她不在线 · 本地模式';
+  }
+  function goLive(on) {
+    if (live.on === on) return;
+    live.on = on;
+    live.seq = -1;                    // live again: wait for where she is now (the host's snap)
+    showLive();
+  }
+  function applySnap(s) {
+    food.clear();
+    for (const f of s.food || []) food.throwAt(f.x, f.z, { id: f.id, landed: true });
+    machine.teleport(s);
+    live.seq = s.seq ?? 0;
+  }
+  function run(c) {
+    if (c.seq != null) live.seq = Math.max(live.seq, c.seq);
+    // a rice ball the host sent her to eat is eaten as far as the host is concerned: if a page lagged behind (a tab
+    // in the background) and she is told to do something else before she got there, it goes anyway
+    if (c.do !== 'say' && c.do !== 'food') for (const f of [...food.items]) if (f.claimed) food.take(f);
+    switch (c.do) {
+      case 'say': say(String(c.text ?? '').slice(0, 80), Math.min(Math.max(+c.seconds || 3.5, 1), 10)); break;
+      case 'food': food.throwAt(c.x, c.z, { id: c.id }); break;
+      case 'eat': { const f = food.byId(c.id); if (f) { f.claimed = true; machine.seekFood(f); } break; }
+      default: machine.act(c);
+    }
+  }
+  const url = machine && relayUrl();
+  if (url) {
+    const link = connectLive(url, {
+      onMessage(m) {
+        if (m.snap) live.last = m.snap;
+        if (m.t === 'hello') { live.viewers = m.viewers; goLive(!!m.host); if (m.host && m.snap) applySnap(m.snap); showLive(); }
+        else if (m.t === 'host') goLive(!!m.online);
+        else if (m.t === 'viewers') { live.viewers = m.n; showLive(); }
+        else if (m.t === 'snap' && live.on && m.snap && (m.snap.seq ?? 0) > live.seq) applySnap(m.snap);
+        else if (m.t === 'cmd' && live.on && live.seq >= 0 && m.cmd) run(m.cmd);
+      },
+      onDown: () => goLive(false),
+    });
+    live.send = (ev) => link.send(ev);
+    showLive();
+    // A page in a background tab hardly draws, so she falls behind there; coming back after a while she is put where
+    // she is now (the host's latest snap: sent with every change while anybody watches).
+    let hiddenAt = 0;
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { hiddenAt = performance.now(); return; }
+      if (live.on && live.last && performance.now() - hiddenAt > 3000) applySnap(live.last);
     });
   }
 
@@ -625,7 +685,9 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
           : (hitMe.uv.y - (1 - meta.feet)) / charFrac;
         // (in standing heights above her foot line; seated, her head is lower: forehead ~0.55, chin ~0.29)
         const [headH, faceH] = st.pose === 'sit' ? [0.55, 0.29] : [0.78, 0.5];
-        machine.clicked(h > headH ? 'head' : h > faceH ? 'face' : 'body');
+        const part = h > headH ? 'head' : h > faceH ? 'face' : 'body';
+        if (live.on) live.send({ t: 'poke', part });
+        else machine.clicked(part);
         return;
       }
       if (st.anim !== 'eat') {
@@ -636,16 +698,17 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
     }
     // her cat: she goes and pets it
     const hitCat = cat && machine && !throwMode && ray.intersectObject(cat.mesh)[0];
-    if (hitCat) { machine.petCat(); return; }
+    if (hitCat) { if (live.on) live.send({ t: 'cat' }); else machine.petCat(); return; }
     const hit = ray.intersectObjects(nav.solids, false)[0];
     if (!hit || hit.object.userData.lamp) return;                        // lamps toggle in main.js
     if (hit.point.y > 0.06) {                                            // not the floor: a seat she can jump onto?
       const name = topOf(hit.object).name;
       const seat = machine && !throwMode && Object.entries(machine.seats).find(([, s]) => s.parts.test(name));
-      if (seat) machine.sitOn(seat[0]);
+      if (seat) { if (live.on) live.send({ t: 'seat', seat: seat[0] }); else machine.sitOn(seat[0]); }
       return;
     }
-    if (throwMode) food.throwAt(hit.point.x, hit.point.z);
+    if (live.on) live.send({ t: throwMode ? 'food' : 'walk', x: hit.point.x, z: hit.point.z });
+    else if (throwMode) food.throwAt(hit.point.x, hit.point.z);
     else if (machine) machine.goTo(hit.point.x, hit.point.z);
     else if (st.anim !== 'eat') goTo([hit.point.x, hit.point.z]);
   });
@@ -919,6 +982,8 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
     arm: ARM,
     /** where she stands to pet it (mirrored or not), and whether she can stand there */
     petSpot: (mirror = false) => { if (!cat) return null; const p = petSpot(mirror); return { at: p, free: nav.free(...p) }; },
+    /** live: whether the host decides for her (and how many are watching) */
+    get live() { return { on: live.on, seq: live.seq, viewers: live.viewers, relay: url || null }; },
     get state() {
       return { x: +st.pos.x.toFixed(2), z: +st.pos.y.toFixed(2), anim: st.anim, walking: st.path.length > 0, ...(machine ? machine.state : {}) };
     },
