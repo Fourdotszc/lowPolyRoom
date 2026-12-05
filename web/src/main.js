@@ -137,10 +137,22 @@ function applyOutside() {
  * Zoom: the mouse wheel crops into the camera's own frame (1x ... ZOOM_MAX x), eased. The crop sits where the mouse
  * is: the mouse at an edge of the screen shows that edge of the full frame, so zoomed in, the mouse moves the view
  * anywhere within what the camera sees at 1x, and the spot under the mouse stays put while zooming.
- * While the lens moves the picture drifts out of focus; once it stops, the autofocus hunts: sharp, a touch soft, sharp.
+ *
+ * Focus, the way a varifocal security camera behaves:
+ *   zooming        the lens loses focus while it moves; once it stops, the autofocus hunts: sharp, a touch soft, sharp
+ *   panning        (zoomed in) the picture smears along the movement (motion blur, a slow shutter), and it drifts out of
+ *                  focus as far as what is in the middle of the view is nearer / farther than where the focus was set
+ *   stopping       if the middle of the view is now at a different distance, the autofocus hunts again; if about the
+ *                  same, it just stays sharp
  */
 const ZOOM_MAX = 4;
-const zoom = { cur: 1, want: 1, blur: 0, settled: 0, hunt: -1, peak: 0, mx: 0.5, my: 0.5, cx: 0.5, cy: 0.5, cropped: false };
+const SHUTTER = 1 / 40;                            // seconds: how long the picture slides during one frame's exposure
+const MOTION_MAX = 0.05;                           // the longest smear (uv)
+const PAN_MOVING = 0.08;                           // screens / second: slower than this the view counts as still
+const HUNT_FROM = 0.12;                            // out of focus by more than this after stopping: hunt; less: just sharpen
+const zoom = { cur: 1, want: 1, mx: 0.5, my: 0.5, cx: 0.5, cy: 0.5, cropped: false,
+  ox: 0, oy: 0, vx: 0, vy: 0, motion: new THREE.Vector2(),
+  blur: 0, zooming: false, settled: 0, hunt: -1, peak: 0, still: 1, focusDist: null, defocus: 0, measureIn: 0 };
 const aimNdc = new THREE.Vector2();
 function zoomAim(e) {                              // where the mouse points in the render (0..1, y down), through the curved screen
   lens.toScene(aimNdc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1));
@@ -156,9 +168,27 @@ renderer.domElement.addEventListener('wheel', (e) => {
   const want = THREE.MathUtils.clamp(zoom.want * Math.exp(-step * 0.0025), 1, ZOOM_MAX);
   if (want === zoom.want) return;
   zoom.want = want;
+  zoom.zooming = true;
   zoom.settled = 0;
   zoom.hunt = -1;
 }, { passive: false });
+
+/** Distance to what is in the middle of the view (the room only; see-through things skipped), or null. */
+const focusRay = new THREE.Raycaster();
+const viewCentre = new THREE.Vector2();
+const isShown = (o) => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
+function centreDistance() {
+  if (!world) return null;
+  focusRay.setFromCamera(viewCentre, camera);
+  const hit = focusRay.intersectObject(world, true).find((h) => h.object.isMesh && isShown(h.object) && !dof.hidden.includes(h.object));
+  return hit ? hit.distance : null;
+}
+/** How far out of focus (0..1) something at distance d is, with the focus set at zoom.focusDist (shallower zoomed in). */
+function defocusAt(d) {
+  if (d == null || zoom.focusDist == null) return 0;
+  return Math.min(1, Math.abs(1 / d - 1 / zoom.focusDist) * 0.5 * zoom.cur);
+}
+const fadeBlur = (dt) => { zoom.blur *= Math.exp(-dt * 8); if (zoom.blur < 1e-3) zoom.blur = 0; };
 
 function updateZoom(dt) {
   const gap = Math.log(zoom.want / zoom.cur);
@@ -168,26 +198,67 @@ function updateZoom(dt) {
   zoom.cx += (zoom.mx - zoom.cx) * k;
   zoom.cy += (zoom.my - zoom.cy) * k;
   const W = window.innerWidth, H = window.innerHeight;
+  let ox = 0, oy = 0, w = W, h = H;
   if (zoom.cur > 1.0005) {
-    const w = W / zoom.cur, h = H / zoom.cur;
-    camera.setViewOffset(W, H, (W - w) * zoom.cx, (H - h) * zoom.cy, w, h);
+    w = W / zoom.cur; h = H / zoom.cur;
+    ox = (W - w) * zoom.cx; oy = (H - h) * zoom.cy;
+    camera.setViewOffset(W, H, ox, oy, w, h);
     zoom.cropped = true;
   } else if (zoom.cropped) {
     camera.clearViewOffset();
     zoom.cropped = false;
   }
 
-  if (zoom.hunt < 0) {
-    if (zoom.want === zoom.cur && zoom.blur === 0) return;
-    zoom.blur = Math.min(1, zoom.blur + dt * 9);                      // losing focus while the lens moves
+  // how fast the picture slides (screens / second); while zooming the crop moves too, but that is not a pan
+  const pan = zoom.cropped && !zoom.zooming && dt > 0;
+  const sx = pan ? (ox - zoom.ox) / w / dt : 0, sy = pan ? (oy - zoom.oy) / h / dt : 0;
+  zoom.ox = ox; zoom.oy = oy;
+  const ks = 1 - Math.exp(-dt * 20);
+  zoom.vx += (sx - zoom.vx) * ks;
+  zoom.vy += (sy - zoom.vy) * ks;
+  zoom.motion.set(zoom.vx * SHUTTER, -zoom.vy * SHUTTER);          // uv, y up
+  if (zoom.motion.length() > MOTION_MAX) zoom.motion.setLength(MOTION_MAX);
+  const panning = Math.hypot(zoom.vx, zoom.vy) > PAN_MOVING;
+
+  // ---- focus ----
+  if (zoom.hunt >= 0) {                            // autofocus hunting: a quick damped bounce down to sharp
+    zoom.hunt += dt;
+    const t = zoom.hunt, END = Math.PI * 3 / 16;  // ~0.6 s
+    zoom.blur = t >= END ? 0 : zoom.peak * Math.exp(-6 * t) * (0.5 + 0.5 * Math.cos(t * 16));
+    if (t >= END) zoom.hunt = -1;
+    if (!panning) return;
+    zoom.hunt = -1;                                // panning again before it found focus: back to drifting
+  }
+  if (zoom.zooming) {                              // the lens moves: losing focus
+    zoom.blur = Math.min(1, zoom.blur + dt * 9);
     zoom.settled = Math.abs(gap) < 0.03 ? zoom.settled + dt : 0;
-    if (zoom.settled > 0.05) { zoom.hunt = 0; zoom.peak = zoom.blur; }
+    if (zoom.settled > 0.05) {
+      zoom.zooming = false;
+      zoom.hunt = 0; zoom.peak = zoom.blur;
+      zoom.focusDist = zoom.cropped ? centreDistance() : null;
+      zoom.still = 1; zoom.defocus = 0;
+    }
     return;
   }
-  zoom.hunt += dt;                                                    // focus hunting: a quick damped bounce down to sharp
-  const t = zoom.hunt, END = Math.PI * 3 / 16;                       // ~0.6 s
-  zoom.blur = t >= END ? 0 : zoom.peak * Math.exp(-6 * t) * (0.5 + 0.5 * Math.cos(t * 16));
-  if (t >= END) zoom.hunt = -1;
+  if (!zoom.cropped) { fadeBlur(dt); return; }
+  if (panning) {                                   // drifting out of focus as the distance in the middle changes
+    zoom.still = 0;
+    zoom.measureIn -= dt;
+    if (zoom.measureIn <= 0) { zoom.measureIn = 0.1; zoom.defocus = defocusAt(centreDistance()); }
+    zoom.blur += (zoom.defocus - zoom.blur) * (1 - Math.exp(-dt * 6));
+    return;
+  }
+  const wasStill = zoom.still;
+  zoom.still += dt;
+  if (wasStill < 0.12 && zoom.still >= 0.12) {     // just came to rest: refocus on what is in the middle now
+    // (decided on where it stopped, not on what it passed: crossing something nearer on the way only blurs in passing)
+    const d = centreDistance();
+    const off = defocusAt(d);
+    if (d != null) zoom.focusDist = d;
+    zoom.defocus = 0;
+    if (off > HUNT_FROM) { zoom.hunt = 0; zoom.peak = Math.max(off, zoom.blur); return; }
+  }
+  if (zoom.still >= 0.12) fadeBlur(dt);
 }
 
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
@@ -533,6 +604,7 @@ renderer.setAnimationLoop(() => {
   gradePass.flat = state.flat;
   if (crt.enabled !== state.cctv) crt.enabled = lens.on = state.cctv;
   crt.blur = zoom.blur;
+  crt.motion.copy(zoom.motion);
   renderer.info.reset();
   composer.render();
 

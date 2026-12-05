@@ -6,6 +6,7 @@ import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
  *   on-screen display              corner brackets, camera name, timecode, blinking LIVE dot: burned into the picture
  *                                  before the glass, so it bends, fringes and flickers along with it
  *   focus blur                     `blur` 0..1: the lens hunting for focus after a zoom (the OSD stays sharp)
+ *   motion blur                    `motion`: the smear along the view's movement while panning zoomed in
  *   curvature / barrel distortion  the screen bulges: the picture is pulled in toward the edges, the corners go black
  *   chromatic aberration           red / blue drift apart toward the edges
  *   vignette                       darker toward the edges
@@ -164,17 +165,18 @@ export class CrtPass extends Pass {
   constructor() {
     super();
     this.blur = 0;                                 // focus blur 0..1, set from outside every frame
+    this.motion = new THREE.Vector2();             // motion blur: the smear along the view's movement (uv), set from outside
     this.osd = new Osd();
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         tDiffuse: { value: null }, tOsd: { value: this.osd.texture }, tTc: { value: this.osd.tcTexture }, uTcRect: { value: this.osd.tcRect },
-        uTime: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uBlur: { value: 0 },
+        uTime: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uBlur: { value: 0 }, uMotion: { value: this.motion },
         uCurve: { value: CRT.curve }, uZoom: { value: ZOOM }, uAberration: { value: CRT.aberration },
         uVignette: { value: CRT.vignette }, uNoise: { value: CRT.noise }, uScan: { value: CRT.scanlines }, uFlicker: { value: CRT.flicker },
       },
       vertexShader: /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
       fragmentShader: /* glsl */ `
-        uniform sampler2D tDiffuse, tOsd, tTc; uniform vec4 uTcRect; uniform vec2 uRes;
+        uniform sampler2D tDiffuse, tOsd, tTc; uniform vec4 uTcRect; uniform vec2 uRes, uMotion;
         uniform float uTime, uBlur, uCurve, uZoom, uAberration, uVignette, uNoise, uScan, uFlicker;
         varying vec2 vUv;
 
@@ -182,16 +184,17 @@ export class CrtPass extends Pass {
 
         vec2 warp(vec2 c) { return c * (1.0 + uCurve * dot(c, c)) * uZoom; }   // c: -1..1
 
-        // the room, the three channels a little apart; out of focus: averaged over a disc
+        // the room, the three channels a little apart; out of focus: averaged over a disc; moving: along a line
         vec3 room(vec2 uv, vec2 ca) {
-          if (uBlur < 0.002) return vec3(texture2D(tDiffuse, uv - ca).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv + ca).b);
+          if (uBlur < 0.002 && dot(uMotion, uMotion) < 1e-8)
+            return vec3(texture2D(tDiffuse, uv - ca).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv + ca).b);
           vec2 radius = vec2(uRes.y / uRes.x, 1.0) * uBlur * ${CRT.blurRadius.toFixed(4)};
-          float spin = hash(gl_FragCoord.xy) * 6.2832;
+          float spin = hash(gl_FragCoord.xy) * 6.2832, shift = hash(gl_FragCoord.yx + 7.0);
           vec3 s = vec3(0.0);
           for (int i = 0; i < 16; i++) {
             float k = (float(i) + 0.5) / 16.0;
             float a = float(i) * 2.39996 + spin;
-            vec2 o = vec2(cos(a), sin(a)) * sqrt(k) * radius;
+            vec2 o = vec2(cos(a), sin(a)) * sqrt(k) * radius + uMotion * (fract(float(i) * 0.618034 + shift) - 0.5);
             s += vec3(texture2D(tDiffuse, uv - ca + o).r, texture2D(tDiffuse, uv + o).g, texture2D(tDiffuse, uv + ca + o).b);
           }
           return s / 16.0;
