@@ -5,8 +5,18 @@ import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
  * The security-camera look, the very last step of the picture (after the colour grade):
  *   on-screen display              corner brackets, camera name, timecode, blinking LIVE dot: burned into the picture
  *                                  before the glass, so it bends, fringes and flickers along with it
- *   focus blur                     `blur` 0..1: the lens hunting for focus after a zoom (the OSD stays sharp)
- *   motion blur                    `motion`: the smear along the view's movement while panning zoomed in
+ *   focus blur                     `blur` -1..1 (the sign: which side of the focus): soft, and the picture breathes a
+ *                                  little with the focus; bright spots spread into bright discs, like a lens (bokeh).
+ *                                  The OSD stays sharp
+ *   motion blur                    `motion`: the smear along the view's movement while panning
+ *   shake                          `shake`: the pan / tilt motors' vibration, the picture jittering under the OSD
+ *   autofocus box                  `af` (middle, half size; uv), `afColor` (rgb, strength): corner brackets on her face,
+ *                                  part of the OSD
+ *   render stats                   `stats` ({ fps, tris, calls, pr }): bottom left the pixel ratio as a filled tag over
+ *                                  FPS, bottom right TRIS over CALLS, like a camcorder's viewfinder
+ *   data panels                    `panels` ({ left, right }: [{ title, rows: [[label, value, filled?]] }]): columns
+ *                                  of boxed headings and label / value rows down the sides, like a monitoring HUD
+ *   zoom scale                     a ruler along the bottom: 1x ... `zoomMax` x in fine ticks, and a pointer at `zoom`
  *   curvature / barrel distortion  the screen bulges: the picture is pulled in toward the edges, the corners go black
  *   chromatic aberration           red / blue drift apart toward the edges
  *   vignette                       darker toward the edges
@@ -22,7 +32,10 @@ export const CRT = {
   noise: 0.055,
   scanlines: 0.05,
   flicker: 0.018,
-  blurRadius: 0.014,    // focus blur at blur = 1, as a fraction of the screen height
+  blurRadius: 0.014,    // focus blur at |blur| = 1, as a fraction of the screen height
+  breathing: 0.008,     // the picture grows / shrinks this much as the focus moves (focus breathing)
+  bokeh: 4,             // out of focus, bright spots weigh this much more: they spread into bright discs
+  bokehRim: 0.6,        // the discs' rims this much brighter than their middles
 };
 
 const ZOOM = 1 / (1 + CRT.curve);    // the middle of each edge stays on the edge
@@ -83,7 +96,7 @@ class Osd {
     this.dpr = dpr;
     this.W = W; this.H = H;
     this.inX = Math.max(46, 7 * vmin); this.inY = Math.max(34, 5.5 * vmin);
-    this.arm = 7 * vmin;
+    this.arm = 12 * vmin;
     this.font = Math.min(22, Math.max(14, 2.2 * vmin));
     this.padX = 2.4 * vmin; this.padY = 2.6 * vmin;
     this.canvas.width = Math.round(W * dpr); this.canvas.height = Math.round(H * dpr);
@@ -98,6 +111,13 @@ class Osd {
     this.tcTexture.dispose();
     const x0 = this.inX + this.padX - glow, y0 = this.inY + this.padY + this.font * 1.55 - glow;
     this.tcRect.set(x0 / W, 1 - (y0 + th) / H, (x0 + tw) / W, 1 - y0 / H);
+    // the zoom ruler, along the bottom in the middle, just above the button panel: fine ticks rising from
+    // a base line, 1x and the top zoom at its ends, and a small pointer above it at the current zoom
+    const panel = document.getElementById('ui')?.getBoundingClientRect();
+    const base = Math.round(Math.min(H - this.inY - this.padY, panel?.height ? panel.top - 16 : Infinity)) + 0.5;
+    const span = Math.round(Math.min(W * 0.36, 420));
+    this.zs = { font: this.font * 0.62, left: Math.round(W / 2 - span / 2), right: Math.round(W / 2 + span / 2), base,
+      tip: base - 12 - 4, markW: 8, markH: 6 };             // the pointer: its tip, width and height (CSS px)
     this.dot = null; this.tc = '';
   }
 
@@ -126,9 +146,12 @@ class Osd {
     ctx.moveTo(l, b - arm); ctx.lineTo(l, b); ctx.lineTo(l + arm, b);
     ctx.moveTo(r - arm, b); ctx.lineTo(r, b); ctx.lineTo(r, b - arm);
     ctx.stroke();
+    this.drawZoomScale(ctx);
     // labels
     this.text(ctx, 'CAM 2', inX + padX, inY + padY, font);
     this.text(ctx, 'LIVE', W - inX - padX, inY + padY, font, 'right');
+    this.drawStats(ctx);
+    this.drawPanels(ctx);
     if (dotOn) {
       ctx.font = this.fontCss(font);
       const recW = ctx.measureText('LIVE').width + font * 0.24;
@@ -149,7 +172,106 @@ class Osd {
     this.tcTexture.needsUpdate = true;
   }
 
-  update(now) {
+  /** The render stats in the bottom corners, two lines each (redrawn with the blinking dot, twice a second). */
+  drawStats(ctx) {
+    const s = this.stats;
+    if (!s) return;
+    const { W, H, inX, inY, padX, padY } = this;
+    const px = this.font * 0.8, low = H - inY - padY - px, high = low - px * 1.55;   // the two lines' tops
+    const x = inX + padX, xr = W - inX - padX;
+    // bottom left: the pixel ratio as a filled tag, its letters cut out of it; the frame rate under it
+    const tag = `${s.pr.toFixed(2)}x`, sp = px * 0.08, bx = px * 0.3, by = px * 0.2;
+    ctx.font = this.fontCss(px); ctx.letterSpacing = `${sp.toFixed(1)}px`;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    const tw = ctx.measureText(tag).width - sp;
+    ctx.fillStyle = INK; ctx.shadowColor = GLOW; ctx.shadowBlur = 4;
+    ctx.fillRect(x, high - by, tw + bx * 2, px + by * 2);
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out'; ctx.shadowBlur = 0; ctx.fillStyle = '#000';
+    ctx.fillText(tag, x + bx, high + px * 0.04);
+    ctx.restore();
+    this.text(ctx, `FPS ${s.fps}`, x, low, px);
+    // bottom right: what the GPU draws each frame
+    this.text(ctx, `TRIS ${s.tris}K`, xr, high, px, 'right');
+    this.text(ctx, `CALLS ${s.calls}`, xr, low, px, 'right');
+  }
+
+  /**
+   * The data panels down the left (under the timecode) and the right (under LIVE): each section a heading in an
+   * outlined box, then label / value rows, a value either plain or as a filled tag with its letters cut out. Flat,
+   * with only a faint dark shadow so it still reads over the bright day scene. Redrawn with the dot, twice a second.
+   */
+  drawPanels(ctx) {
+    const p = this.panels;
+    if (!p) return;
+    const { W, inX, inY, padX, padY, font } = this;
+    const px = Math.max(10, font * 0.56), row = Math.round(px * 1.75), w = Math.round(Math.min(250, Math.max(170, W * 0.2)));
+    const top = Math.round(inY + padY + font * 3.8);
+    ctx.save();
+    ctx.font = this.fontCss(px); ctx.letterSpacing = `${(px * 0.06).toFixed(1)}px`;
+    ctx.textBaseline = 'middle'; ctx.lineWidth = 1;
+    const column = (sections, x0) => {
+      let y = top;
+      for (const sec of sections) {
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.45)'; ctx.shadowBlur = 2;
+        ctx.strokeStyle = INK; ctx.strokeRect(x0 + 0.5, y + 0.5, w, row - 3);
+        ctx.fillStyle = INK; ctx.textAlign = 'left';
+        ctx.fillText(sec.title, x0 + px * 0.6, y + (row - 3) / 2 + 1);
+        y += row + 3;
+        for (const [label, value, filled] of sec.rows) {
+          const mid = y + row / 2;
+          ctx.fillStyle = 'rgba(240, 244, 255, 0.72)'; ctx.textAlign = 'left';
+          ctx.fillText(label, x0 + px * 0.6, mid);
+          const v = String(value);
+          if (filled) {
+            const tw = ctx.measureText(v).width, bx = px * 0.4;
+            ctx.fillStyle = INK;
+            ctx.fillRect(x0 + w - tw - bx * 2, mid - px * 0.72, tw + bx * 2, px * 1.44);
+            ctx.save();
+            ctx.globalCompositeOperation = 'destination-out'; ctx.shadowBlur = 0; ctx.fillStyle = '#000'; ctx.textAlign = 'right';
+            ctx.fillText(v, x0 + w - bx, mid + 1);
+            ctx.restore();
+          } else {
+            ctx.fillStyle = INK; ctx.textAlign = 'right';
+            ctx.fillText(v, x0 + w, mid + 1);
+          }
+          y += row;
+        }
+        y += row * 0.7;
+      }
+    };
+    if (p.left) column(p.left, Math.round(inX + padX));
+    if (p.right) column(p.right, Math.round(W - inX - padX - w));
+    ctx.restore();
+  }
+
+  /** Where zoom `z` sits on the ruler (CSS px from the left). */
+  zoomX(z) {
+    const k = (z - 1) / Math.max(this.zoomMax - 1, 1e-3);
+    return this.zs.left + (this.zs.right - this.zs.left) * k;
+  }
+
+  drawZoomScale(ctx) {
+    const { zs } = this, step = 0.05, n = Math.round((this.zoomMax - 1) / step);
+    ctx.strokeStyle = INK; ctx.lineWidth = 1; ctx.shadowBlur = 0;       // flat, no glow
+    ctx.beginPath();
+    ctx.moveTo(zs.left, zs.base); ctx.lineTo(zs.right + 1, zs.base);
+    for (let i = 0; i <= n; i++) {                       // tall at whole steps, medium at halves, short between
+      const x = Math.round(this.zoomX(1 + i * step)) + 0.5;
+      ctx.moveTo(x, zs.base); ctx.lineTo(x, zs.base - (i % 20 === 0 ? 12 : i % 10 === 0 ? 8 : 4));
+    }
+    ctx.stroke();
+    ctx.font = this.fontCss(zs.font);
+    ctx.textBaseline = 'alphabetic';
+    ctx.letterSpacing = `${(zs.font * 0.08).toFixed(1)}px`;
+    ctx.fillStyle = INK;
+    const gap = zs.font * 0.7;
+    ctx.textAlign = 'right'; ctx.fillText('1x', zs.left - gap, zs.base);
+    ctx.textAlign = 'left'; ctx.fillText(`${this.zoomMax}x`, zs.right + gap, zs.base);
+  }
+
+  update(now, zoomMax = 4) {
+    if (zoomMax !== this.zoomMax) { this.zoomMax = zoomMax; this.size = ''; }   // a new scale: redraw
     this.layout();
     const dot = now % 1000 < 500;
     if (dot !== this.dot) { this.dot = dot; this.drawStatic(dot); }
@@ -164,19 +286,27 @@ class Osd {
 export class CrtPass extends Pass {
   constructor() {
     super();
-    this.blur = 0;                                 // focus blur 0..1, set from outside every frame
+    this.blur = 0;                                 // focus error -1..1 (0 = sharp), set from outside every frame
     this.motion = new THREE.Vector2();             // motion blur: the smear along the view's movement (uv), set from outside
+    this.shake = new THREE.Vector2();              // the picture's offset from motor vibration (uv), set from outside
+    this.af = new THREE.Vector4();                 // the autofocus box: middle x, y, half width, half height (uv, y up)
+    this.afColor = new THREE.Vector4();            // ... its colour and strength (w = 0: no box)
+    this.zoom = 1;                                 // the zoom now, for the marker on the zoom scale
+    this.zoomMax = 4;                              // ... and the top of the scale
+    this.stats = null;                             // { fps, tris (thousands), calls, pr }, shown in the bottom corners
+    this.panels = null;                            // { left, right }: the data panels down the sides (see drawPanels)
     this.osd = new Osd();
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         tDiffuse: { value: null }, tOsd: { value: this.osd.texture }, tTc: { value: this.osd.tcTexture }, uTcRect: { value: this.osd.tcRect },
-        uTime: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uBlur: { value: 0 }, uMotion: { value: this.motion },
+        uTime: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uBlur: { value: 0 }, uMotion: { value: this.motion }, uShake: { value: this.shake },
+        uAf: { value: this.af }, uAfColor: { value: this.afColor }, uZoomMark: { value: new THREE.Vector4() },
         uCurve: { value: CRT.curve }, uZoom: { value: ZOOM }, uAberration: { value: CRT.aberration },
         uVignette: { value: CRT.vignette }, uNoise: { value: CRT.noise }, uScan: { value: CRT.scanlines }, uFlicker: { value: CRT.flicker },
       },
       vertexShader: /* glsl */ `varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`,
       fragmentShader: /* glsl */ `
-        uniform sampler2D tDiffuse, tOsd, tTc; uniform vec4 uTcRect; uniform vec2 uRes, uMotion;
+        uniform sampler2D tDiffuse, tOsd, tTc; uniform vec4 uTcRect, uAf, uAfColor, uZoomMark; uniform vec2 uRes, uMotion, uShake;
         uniform float uTime, uBlur, uCurve, uZoom, uAberration, uVignette, uNoise, uScan, uFlicker;
         varying vec2 vUv;
 
@@ -184,20 +314,29 @@ export class CrtPass extends Pass {
 
         vec2 warp(vec2 c) { return c * (1.0 + uCurve * dot(c, c)) * uZoom; }   // c: -1..1
 
-        // the room, the three channels a little apart; out of focus: averaged over a disc; moving: along a line
+        // the room, the three channels a little apart. Out of focus: averaged over a disc, and the picture breathes
+        // with the focus. Moving: smeared along a line.
         vec3 room(vec2 uv, vec2 ca) {
-          if (uBlur < 0.002 && dot(uMotion, uMotion) < 1e-8)
+          uv += uShake;
+          float b = abs(uBlur);
+          if (b < 0.002 && dot(uMotion, uMotion) < 1e-8)
             return vec3(texture2D(tDiffuse, uv - ca).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv + ca).b);
-          vec2 radius = vec2(uRes.y / uRes.x, 1.0) * uBlur * ${CRT.blurRadius.toFixed(4)};
+          uv = 0.5 + (uv - 0.5) * (1.0 - uBlur * ${CRT.breathing.toFixed(4)});
+          vec2 radius = vec2(uRes.y / uRes.x, 1.0) * b * ${CRT.blurRadius.toFixed(4)};
           float spin = hash(gl_FragCoord.xy) * 6.2832, shift = hash(gl_FragCoord.yx + 7.0);
-          vec3 s = vec3(0.0);
-          for (int i = 0; i < 16; i++) {
-            float k = (float(i) + 0.5) / 16.0;
+          // bokeh, the way a lens blurs: a bright point spreads into a disc and stays bright (its light is spread, not
+          // lost), and the disc's rim is a little brighter than its middle
+          float bokeh = ${CRT.bokeh.toFixed(2)} * min(1.0, b * 3.0), ring = ${CRT.bokehRim.toFixed(2)} * min(1.0, b * 3.0);
+          vec3 s = vec3(0.0); float ws = 0.0;
+          for (int i = 0; i < 24; i++) {
+            float k = (float(i) + 0.5) / 24.0;
             float a = float(i) * 2.39996 + spin;
             vec2 o = vec2(cos(a), sin(a)) * sqrt(k) * radius + uMotion * (fract(float(i) * 0.618034 + shift) - 0.5);
-            s += vec3(texture2D(tDiffuse, uv - ca + o).r, texture2D(tDiffuse, uv + o).g, texture2D(tDiffuse, uv + ca + o).b);
+            vec3 c = vec3(texture2D(tDiffuse, uv - ca + o).r, texture2D(tDiffuse, uv + o).g, texture2D(tDiffuse, uv + ca + o).b);
+            float w = (1.0 + bokeh * smoothstep(0.55, 1.0, dot(c, vec3(0.3, 0.59, 0.11)))) * (1.0 + ring * (k - 0.5));
+            s += c * w; ws += w;
           }
-          return s / 16.0;
+          return s / ws;
         }
 
         // the on-screen display (premultiplied): the static layer with the timecode on top
@@ -206,6 +345,27 @@ export class CrtPass extends Pass {
           vec2 t = (uv - uTcRect.xy) / (uTcRect.zw - uTcRect.xy);
           if (t.x >= 0.0 && t.y >= 0.0 && t.x <= 1.0 && t.y <= 1.0) { vec4 q = texture2D(tTc, t); o = q + o * (1.0 - q.a); }
           return o;
+        }
+
+        // the zoom ruler's pointer (premultiplied): a small solid triangle pointing down at the ruler, no glow
+        vec4 zoomMark(vec2 uv) {
+          vec2 q = (uv - uZoomMark.xy) * uRes, s = uZoomMark.zw * uRes;   // from the tip (px), half width / height
+          float side = (abs(q.x) * s.y - s.x * q.y) / length(s.yx);
+          float a = 1.0 - smoothstep(-0.6, 0.6, max(q.y - s.y, side));
+          return vec4(vec3(0.94, 0.96, 1.0) * a, a);
+        }
+
+        // the autofocus box (premultiplied): four corner brackets with a faint glow
+        vec4 afBox(vec2 uv) {
+          if (uAfColor.a <= 0.0) return vec4(0.0);
+          vec2 p = abs(uv - uAf.xy) * uRes, hs = uAf.zw * uRes;     // device pixels from its middle; half size
+          vec2 d = p - hs;
+          float sd = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);   // distance to the rectangle's outline
+          float lw = max(1.5, uRes.y * 0.0021), arm = min(hs.x, hs.y) * 0.38;
+          float corner = step(hs.x - arm, p.x) * step(hs.y - arm, p.y);
+          float a = (1.0 - smoothstep(lw * 0.5 - 0.7, lw * 0.5 + 0.7, abs(sd))) + 0.3 * exp(-abs(sd) / (lw * 1.5));
+          a = clamp(a, 0.0, 1.0) * corner * uAfColor.a;
+          return vec4(uAfColor.rgb * a, a);
         }
 
         void main() {
@@ -233,7 +393,9 @@ export class CrtPass extends Pass {
 
           // the OSD, burned in: same warp (no colour fringes), now and then a little dimmer
           float dim = 1.0 - 0.16 * step(0.94, hash(vec2(floor(uTime * 9.0), 3.0)));
-          vec4 o = osd(uv) * dim;
+          vec4 o = osd(uv), f = afBox(uv), m = zoomMark(uv);
+          o = f + o * (1.0 - f.a);
+          o = (m + o * (1.0 - m.a)) * dim;
           col = col * (1.0 - o.a) + o.rgb;
 
           // scanlines + a slow bright band rolling down
@@ -259,7 +421,11 @@ export class CrtPass extends Pass {
   render(renderer, writeBuffer, readBuffer /* , deltaTime, maskActive */) {
     const u = this.material.uniforms;
     const now = performance.now();
-    this.osd.update(now);
+    this.osd.stats = this.stats; this.osd.panels = this.panels;
+    this.osd.update(now, this.zoomMax);
+    const { zs, W, H } = this.osd;               // the pointer: its tip at the zoom on the ruler (uv, y up)
+    u.uZoomMark.value.set(this.osd.zoomX(Math.min(this.zoom, this.zoomMax)) / W, 1 - zs.tip / H,
+      zs.markW / 2 / W, zs.markH / H);
     u.tDiffuse.value = readBuffer.texture;
     u.uTime.value = now / 1000 % 1000;
     u.uBlur.value = this.blur;
