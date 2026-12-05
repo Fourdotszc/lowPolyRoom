@@ -1,0 +1,19 @@
+# The relay between the room's viewers (the page on GitHub Pages) and the host on the owner's computer.
+# Deploy: npx wrangler login, npx wrangler secret put HOST_KEY, npx wrangler deploy (see relay/README.md).
+name = "whale-room-relay"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+
+# Durable Objects on the Workers Free plan must use the SQLite storage backend
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
+
+[vars]
+# pages allowed to open a viewer connection (comma separated). Add the Discord Activity's
+# https://<application id>.discordsays.com here when there is one.
+ALLOWED_ORIGINS = "https://fourdotszc.github.io,http://localhost:5173,http://127.0.0.1:5173"

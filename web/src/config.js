@@ -255,3 +255,10 @@ export const TOON = {
 export const DOF = { maxBlur: 0.016, vignette: 0.55 };
 // screen-space ambient occlusion (effects/dof.js step 4): `radius` in metres, `bias` keeps flat surfaces clear
 export const AO = { on: true, radius: 0.5, intensity: 2.2, bias: 0.08, maxDist: 20 };
+
+/**
+ * The relay that makes the room live (relay/, a Cloudflare Worker): its address, e.g.
+ * 'wss://whale-room-relay.<account>.workers.dev'. With a host online (host/room-host.mjs on the owner's computer)
+ * everyone watching sees the same her, and their clicks go to the host. Empty: she lives on her own in each page.
+ */
+export const RELAY = '';
