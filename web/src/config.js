@@ -68,7 +68,7 @@ export const SWITCHES = {
  * empty = her wallpaper. ?screen=<url> overrides it, ?screen=test shows a test card, ?screen=off turns it off.
  * Streamed only while the monitor is in the picture. `retry`: seconds between tries while nobody is broadcasting.
  */
-export const SCREEN_FEED = { url: '', retry: 20 };
+export const SCREEN_FEED = { url: 'https://whale-room-screen.whale-room-relay.workers.dev/play/desk', retry: 20 };
 
 export const FOG_COLOR = 0x8f78d8;
 export const FOG_DENSITY = 0.017;
