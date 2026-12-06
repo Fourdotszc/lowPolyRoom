@@ -5,7 +5,7 @@ import * as THREE from 'three';
  * to a relay, and each page plays that stream onto the "Monitor_Screen" material in place of its wallpaper.
  *
  * `url` (SCREEN_FEED in config.js, or ?screen=<url> for a try):
- *   - the relay in relay/ (Cloudflare Realtime): .../play/<name>; it sends the offer, the page answers (PATCH)
+ *   - the relay in screen-relay/ (Cloudflare Realtime): .../play/<name>; it sends the offer, the page answers (PATCH)
  *   - any standard WHEP endpoint (MediaMTX, Cloudflare Stream, ...): the page offers, it answers
  *     (tried when the endpoint does not offer first)
  *   - an HLS playlist (*.m3u8; several seconds behind; only where the browser plays HLS itself)

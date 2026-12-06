@@ -23,7 +23,7 @@ OBS ──WHIP──▶ /whip/<name> ──▶ Cloudflare Realtime SFU ──▶
    **App ID** and an **App Token**.
 2. **Deploy the Worker:**
    ```sh
-   cd relay
+   cd screen-relay
    npm install
    npx wrangler login                     # authorise wrangler in the browser
    ```

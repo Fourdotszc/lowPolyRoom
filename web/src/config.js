@@ -64,7 +64,7 @@ export const SWITCHES = {
 
 /**
  * A live stream on her monitor, seen by every visitor (effects/screenFeed.js): `url` is the relay's play address
- * (relay/, e.g. https://whale-room-screen.<you>.workers.dev/play/desk), a WHEP endpoint or an HLS playlist (.m3u8);
+ * (screen-relay/, e.g. https://whale-room-screen.<you>.workers.dev/play/desk), a WHEP endpoint or an HLS playlist (.m3u8);
  * empty = her wallpaper. ?screen=<url> overrides it, ?screen=test shows a test card, ?screen=off turns it off.
  * Streamed only while the monitor is in the picture. `retry`: seconds between tries while nobody is broadcasting.
  */

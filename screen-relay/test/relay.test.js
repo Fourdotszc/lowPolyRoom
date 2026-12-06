@@ -2,7 +2,7 @@
 // It checks the relay's own logic (routes, auth, what it asks the SFU, what it remembers); the WebRTC media itself
 // needs the real SFU.
 import http from 'node:http';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 
 const SFU_PORT = 8798, PORT = 8799, TOKEN = 'test-whip-token';
@@ -44,7 +44,13 @@ const wrangler = spawn(`npx wrangler dev --port ${PORT} --ip 127.0.0.1 --persist
 let log = '';
 wrangler.stdout.on('data', (d) => { log += d; });
 wrangler.stderr.on('data', (d) => { log += d; });
-const done = (code) => { wrangler.kill(); sfu.close(); if (process.platform === 'win32') spawn('taskkill', ['/pid', String(wrangler.pid), '/T', '/F']); setTimeout(() => process.exit(code), 300); };
+// stop wrangler and everything it started (workerd too) before leaving: a left-over one keeps the test state locked
+const done = (code) => {
+  sfu.close();
+  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(wrangler.pid), '/T', '/F'], { stdio: 'ignore' });
+  else wrangler.kill();
+  process.exit(code);
+};
 
 for (let i = 0; ; i++) {
   try { await fetch(`${BASE}/play/x`); break; } catch { /* not up yet */ }
