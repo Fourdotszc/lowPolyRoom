@@ -7,11 +7,24 @@ compatibility_date = "2026-11-01"
 [vars]
 SFU_API = "https://rtc.live.cloudflare.com/v1"
 SFU_APP_ID = ""            # the Realtime SFU app's id (dashboard -> Realtime -> SFU); its token is a secret, see README.md
+# Limits, so the account stays inside the SFU's free 1,000 GB a month (src/worker.js explains them)
+MAX_VIEWERS = "30"         # at most this many watching at once
+MONTHLY_GB = "800"         # the month's budget for what goes out to viewers (the rest of the 1,000 GB is margin)
+STREAM_KBPS = "600"        # what one viewer is counted as: keep it above OBS's bitrate (400 Kbps in README.md)
+LEASE_MINUTES = "2"        # watching is granted this long at a time; the page renews every minute
 
 [[durable_objects.bindings]]
 name = "LIVE"
 class_name = "Live"
 
+[[durable_objects.bindings]]
+name = "BUDGET"
+class_name = "Budget"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Live"]   # SQLite-backed: available on the free plan
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Budget"]
