@@ -14,12 +14,20 @@ import * as THREE from 'three';
  * It only streams while the screen can be seen (`visible()`, checked twice a second) and the tab is in front, and
  * lets go LINGER seconds after: nobody downloads a picture they cannot see. Nobody broadcasting, the relay
  * unreachable or the stream ended: the wallpaper comes back, and while the screen is in view the page asks again
- * every `retry` seconds. The stream's audio is not played.
+ * every `retry` seconds, or after the Retry-After of a relay that is full or out of its monthly budget.
+ * With the relay, watching is a lease: the page renews it every RENEW seconds, and the relay cuts off a viewer that
+ * does not. The stream's audio is not played.
  *
  * The picture fills the screen and is cropped to it (the screen is about 16:9, like most streams).
  */
 const LINGER = 10;          // seconds the stream is kept after the screen left the view
 const NO_PICTURE = 15;      // seconds connected without a frame: the broadcast is gone, start over
+const RENEW = 60;           // seconds between lease renewals (the relay grants LEASE_MINUTES = 2)
+
+/** the relay said no for now: try again in `wait` seconds (its Retry-After) */
+class Refused extends Error {
+  constructor(res) { super(`refused (${res.status})`); this.wait = Number(res.headers.get('retry-after')) || 0; }
+}
 
 export function createScreenFeed({ material, url, retry = 20, visible = () => true }) {
   if (!material || !url) return { live: false, connected: false, dispose() {} };
@@ -36,7 +44,7 @@ export function createScreenFeed({ material, url, retry = 20, visible = () => tr
   tex.minFilter = THREE.LinearFilter;
 
   let live = false;           // the screen shows the stream
-  let active = null;          // the current connection: { pc, leave, stop, watchdog } (null: none)
+  let active = null;          // the current connection: { pc, leave, stop, watchdog, renew } (null: none)
   let retryAt = 0, seenAt = -Infinity;
   const now = () => performance.now() / 1000;
 
@@ -66,6 +74,7 @@ export function createScreenFeed({ material, url, retry = 20, visible = () => tr
     const a = active;
     active = null;
     clearTimeout(a.watchdog);
+    clearInterval(a.renew);
     a.stop?.();
     a.pc?.close();
     if (a.leave) fetch(a.leave, { method: 'DELETE', keepalive: true }).catch(() => {});   // let the relay free it
@@ -74,11 +83,11 @@ export function createScreenFeed({ material, url, retry = 20, visible = () => tr
     if (video.getAttribute('src')) { video.removeAttribute('src'); video.load(); }
   }
 
-  function fail(why) {
+  function fail(why, wait = 0) {
     if (!active) return;
     console.info('screen feed: not live,', why);
     stop();
-    retryAt = now() + retry;
+    retryAt = now() + Math.max(retry, wait);
   }
 
   function play(stream) {
@@ -111,6 +120,7 @@ export function createScreenFeed({ material, url, retry = 20, visible = () => tr
     // the relay offers first: ask with an empty body
     const res = await fetch(url, { method: 'POST' });
     if (res.status === 404) throw new Error('nobody is broadcasting');
+    if (res.status === 503) throw new Refused(res);            // full, or the month's budget is used up
     if (res.ok && res.headers.get('x-sdp-type') === 'offer') {
       const offer = await res.text();
       conn.leave = new URL(res.headers.get('location'), url).href;
@@ -120,6 +130,13 @@ export function createScreenFeed({ material, url, retry = 20, visible = () => tr
       await pc.setLocalDescription(await pc.createAnswer());
       const sent = await fetch(conn.leave, { method: 'PATCH', headers: { 'Content-Type': 'application/sdp' }, body: await gathered(pc) });
       if (!sent.ok) throw new Error(`answer refused: ${sent.status}`);
+      // keep the lease: a refusal (the budget ran out) or a lost lease ends the picture
+      conn.renew = setInterval(async () => {
+        const r = await fetch(`${conn.leave}/renew`, { method: 'POST' }).catch(() => null);
+        if (active !== conn || r?.ok) return;
+        if (r?.status === 503) fail('the relay stopped the lease', new Refused(r).wait);
+        else if (r) fail(`lease lost (${r.status})`);
+      }, RENEW * 1000);
       return;
     }
     // a standard WHEP endpoint: the page offers
@@ -170,7 +187,7 @@ export function createScreenFeed({ material, url, retry = 20, visible = () => tr
       else if (/\.m3u8(\?|$)/i.test(url)) hls();
       else await webrtc(conn);
     } catch (err) {
-      if (active === conn) fail(err.message);
+      if (active === conn) fail(err.message, err.wait);
     }
   }
 
