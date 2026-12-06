@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { DAYS, charge, used, waitFor } from './window.js';
 
 /**
  * The relay for her monitor's live picture (web/src/effects/screenFeed.js), on Cloudflare Realtime (SFU):
@@ -17,12 +18,14 @@ import { DurableObject } from 'cloudflare:workers';
  *
  * Limits (vars in wrangler.toml), so the account never leaves the SFU's free 1,000 GB a month:
  *   MAX_VIEWERS    at most this many watching at once
- *   MONTHLY_GB     the month's budget of what goes out to viewers, counted as watching time x STREAM_KBPS
+ *   MONTHLY_GB     the budget of what goes out to viewers in any 31 days (a rolling window, src/window.js: so it
+ *                  holds whichever day Cloudflare's billing month starts on), counted as watching time x STREAM_KBPS
  *   STREAM_KBPS    what one viewer costs, with the SFU's overhead: keep it above OBS's bitrate
  *   LEASE_MINUTES  watching is granted (and charged) this long at a time; a page renews before it runs out, and the
  *                  relay closes a viewer's tracks at the SFU once its lease has run out: a page that does not renew
  *                  (closed, crashed, or not this page at all) stops getting the picture
- * Full or out of budget: 503 with Retry-After, and the page keeps its wallpaper.
+ * Full or out of budget: 503 with Retry-After (out of budget: until enough old days have left the window), and the
+ * page keeps its wallpaper.
  *
  * Settings: vars SFU_API, SFU_APP_ID and the limits; secrets SFU_APP_TOKEN, WHIP_TOKEN (see README.md).
  */
@@ -40,7 +43,7 @@ export class Live extends DurableObject {
 }
 
 /**
- * The account's viewers and the month's watching time, across all names (one instance: the free allowance is per
+ * The account's viewers and the window's watching time, across all names (one instance: the free allowance is per
  * account). Every grant goes through here one at a time, so two viewers can never both take the last place.
  */
 export class Budget extends DurableObject {
@@ -49,7 +52,7 @@ export class Budget extends DurableObject {
     this.env = env;
     ctx.blockConcurrencyWhile(async () => {
       this.viewers = (await ctx.storage.get('viewers')) ?? {};       // key -> { until, session, mids }
-      this.usage = (await ctx.storage.get('usage')) ?? { month: '', minutes: 0 };
+      this.days = (await ctx.storage.get('days')) ?? {};             // 'YYYY-MM-DD' -> minutes granted (src/window.js)
     });
   }
 
@@ -59,17 +62,12 @@ export class Budget extends DurableObject {
     return {
       max: Math.floor(n(this.env.MAX_VIEWERS, 30)),
       lease: n(this.env.LEASE_MINUTES, 2),
-      budget: (n(this.env.MONTHLY_GB, 800) * 8e6) / (kbps * 60),          // minutes of watching the month allows
+      budget: (n(this.env.MONTHLY_GB, 800) * 8e6) / (kbps * 60),          // minutes of watching the window allows
     };
   }
 
-  thisMonth() {
-    const month = new Date().toISOString().slice(0, 7);
-    if (this.usage.month !== month) this.usage = { month, minutes: 0 };
-  }
-
   async save() {
-    await this.ctx.storage.put({ viewers: this.viewers, usage: this.usage });
+    await this.ctx.storage.put({ viewers: this.viewers, days: this.days });
     const next = Math.min(...Object.values(this.viewers).map((v) => v.until));
     if (Number.isFinite(next)) await this.ctx.storage.setAlarm(next);
     else await this.ctx.storage.deleteAlarm();
@@ -78,11 +76,8 @@ export class Budget extends DurableObject {
   /** seconds to wait before asking again, or 0 when another lease can be granted */
   refusal(extraViewer) {
     const { max, lease, budget } = this.limits();
-    this.thisMonth();
-    if (this.usage.minutes + lease > budget) {
-      const next = new Date(); next.setUTCMonth(next.getUTCMonth() + 1, 1); next.setUTCHours(0, 0, 0, 0);
-      return { why: 'the monthly budget is used up', wait: Math.ceil((next - Date.now()) / 1000) };
-    }
+    const wait = waitFor(this.days, Date.now(), lease, budget);
+    if (wait) return { why: `the budget for ${DAYS - 1} days is used up`, wait: Math.min(wait, DAYS * 86400) };
     if (extraViewer && Object.keys(this.viewers).length >= max) return { why: 'too many viewers', wait: 60 };
     return null;
   }
@@ -94,7 +89,7 @@ export class Budget extends DurableObject {
     if (no) return no;
     const key = `pending-${crypto.randomUUID()}`;
     this.viewers[key] = { until: Date.now() + this.limits().lease * 60e3, session: null, mids: [] };
-    this.usage.minutes += this.limits().lease;
+    this.days = charge(this.days, Date.now(), this.limits().lease);
     await this.save();
     return { key };
   }
@@ -118,7 +113,7 @@ export class Budget extends DurableObject {
     if (no) return no;
     const { lease } = this.limits();
     v.until = Date.now() + lease * 60e3;
-    this.usage.minutes += lease;
+    this.days = charge(this.days, Date.now(), lease);
     await this.save();
     return { ok: true };
   }
@@ -133,8 +128,7 @@ export class Budget extends DurableObject {
   async stats() {
     await this.expire();
     const { max, budget } = this.limits();
-    this.thisMonth();
-    return { viewers: Object.keys(this.viewers).length, maxViewers: max, hoursLeft: Math.max(0, Math.floor((budget - this.usage.minutes) / 60)) };
+    return { viewers: Object.keys(this.viewers).length, maxViewers: max, hoursLeft: Math.max(0, Math.floor((budget - used(this.days, Date.now())) / 60)) };
   }
 
   /** leases that ran out: close their tracks at the SFU (the picture stops for them) and free their places */

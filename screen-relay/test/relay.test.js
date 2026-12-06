@@ -176,7 +176,7 @@ const tests = {
     assert.equal(st.live, false);
     assert.equal(st.viewers, 0);
   },
-  async 'the monthly budget: once used up, no new viewers and no renewals until next month'() {
+  async 'the budget: once used up, no new viewers and no renewals until today leaves the 32-day window'() {
     const b = client(B, 'main');
     await b.publish();
     const first = await b.play('POST');                                // lease 1
@@ -186,7 +186,7 @@ const tests = {
     const no = await b.play('POST');
     assert.equal(no.status, 503);
     const wait = Number(no.headers.get('retry-after'));
-    assert.ok(wait > 0 && wait <= 31 * 86400, `retry-after ${wait}: until the 1st of next month`);
+    assert.ok(wait > 31 * 86400 && wait <= 32 * 86400, `retry-after ${wait}: until today's minutes leave the window`);
     const renew = await b.at(`${where}/renew`, 'POST');
     assert.equal(renew.status, 503);
     assert.equal((await (await b.play('GET')).json()).hoursLeft, 0);

@@ -65,14 +65,16 @@ settings are `[vars]` in `wrangler.toml`:
 | Setting | Default | What it does |
 |---|---|---|
 | `MAX_VIEWERS` | 30 | at most this many watching at once; the next one gets 503 and tries again a minute later |
-| `MONTHLY_GB` | 800 | the month's budget (calendar month, UTC); the rest of the 1,000 GB is margin |
+| `MONTHLY_GB` | 800 | the budget for any 31 days in a row (a rolling window, `src/window.js`); the rest of the 1,000 GB is margin |
 | `STREAM_KBPS` | 600 | what one viewer is counted as; keep it above OBS's bitrate (400 Kbps above) |
 | `LEASE_MINUTES` | 2 | watching is granted, and charged, this long at a time |
 
-The defaults allow about 2,900 viewer-hours a month (800 GB ÷ 600 Kbps). A page renews its lease every minute. When
+The defaults allow about 2,900 viewer-hours in any 31 days (800 GB ÷ 600 Kbps). The window rolls, it does not
+reset on the 1st: Cloudflare does not say whether its "month" is the calendar month or your billing cycle, and a
+budget that reset on the 1st could let two months' worth fall into one billing cycle. A page renews its lease every minute. When
 a lease runs out without a renewal, the Worker closes that viewer's tracks at the SFU. A closed page, a crashed page,
-or a client that ignores the rules therefore stops getting the picture within two minutes. Once the month's budget
-is used up, nobody gets new or renewed leases until the 1st, and pages show the wallpaper.
+or a client that ignores the rules therefore stops getting the picture within two minutes. Once the budget is used up,
+nobody gets new or renewed leases until enough of the oldest days have left the window, and pages show the wallpaper.
 `GET /play/desk` reports `viewers`, `maxViewers` and `hoursLeft`.
 
 ## Limits
