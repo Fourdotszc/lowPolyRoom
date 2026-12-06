@@ -19,10 +19,14 @@ export function createFood({ scene, camera, nav, dof, ball, faceAt, mirrorFor = 
   const items = [];
   const api = { onLanded: null };
 
-  api.throwAt = (x, z) => {
+  /**
+   * Throw one at (x, z). `id`: the host's id for it (a live page: the host has already decided it lands, so no limit
+   * here). `landed`: put it straight on the floor (a page joining while it lies there).
+   */
+  api.throwAt = (x, z, { id = null, landed = false } = {}) => {
     const to = nav.snap(x, z);
     if (!to) return false;
-    if (items.filter((f) => f.state === 'floor').length >= MAX_ON_FLOOR) return false;
+    if (id === null && items.filter((f) => f.state === 'floor').length >= MAX_ON_FLOOR) return false;
     const g = new THREE.Group();                 // at the middle of its bottom edge
     const pic = ball.make();
     pic.mesh.position.y = ball.h / 2;            // the picture spins about its middle while it flies
@@ -37,9 +41,10 @@ export function createFood({ scene, camera, nav, dof, ball, faceAt, mirrorFor = 
     if (pic.mesh.userData.depthMaterial) dof.cutouts.push(pic.mesh);   // ... its picture
     const mirror = mirrorFor(to[0], to[1]);
     pic.mesh.scale.x = mirror ? -1 : 1;
-    const item = { group: g, pic, from, landing: to, mirror, t: 0, state: 'flying', spin: (Math.random() < 0.5 ? -1 : 1) * (8 + Math.random() * 6) };
+    const item = { id, group: g, pic, from, landing: to, mirror, t: 0, state: 'flying', spin: (Math.random() < 0.5 ? -1 : 1) * (8 + Math.random() * 6) };
+    if (landed) { item.state = 'floor'; g.position.set(to[0], nav.floorAt(to[0], to[1]), to[1]); }
     items.push(item);
-    return true;
+    return item;
   };
 
   api.update = (dt) => {
@@ -76,6 +81,9 @@ export function createFood({ scene, camera, nav, dof, ball, faceAt, mirrorFor = 
   };
 
   api.has = (f) => items.includes(f);
+  api.byId = (id) => items.find((f) => f.id === id) || null;
+  /** All gone (a live page taking the host's list instead). */
+  api.clear = () => { for (const f of [...items]) api.take(f); };
   api.items = items;
 
   /** She picks it up: remove it. False if somebody else's rice ball is gone already. */

@@ -17,6 +17,11 @@ __pycache__/
 # Local MiniMax H3 test generations (scripts/fish_h3.py)
 /renders/fish_h3/
 
+# The live room: secrets stay on the machines that use them
+host/.env
+relay/.dev.vars
+relay/.wrangler/
+
 # Screen relay (screen-relay/): local secrets and wrangler state
 screen-relay/.dev.vars
 screen-relay/.wrangler/
