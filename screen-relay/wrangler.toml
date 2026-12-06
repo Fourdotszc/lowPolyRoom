@@ -1,0 +1,17 @@
+#:schema node_modules/wrangler/config-schema.json
+# The relay for her monitor's live picture: see README.md
+name = "whale-room-screen"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+SFU_API = "https://rtc.live.cloudflare.com/v1"
+SFU_APP_ID = ""            # the Realtime SFU app's id (dashboard -> Realtime -> SFU); its token is a secret, see README.md
+
+[[durable_objects.bindings]]
+name = "LIVE"
+class_name = "Live"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Live"]   # SQLite-backed: available on the free plan

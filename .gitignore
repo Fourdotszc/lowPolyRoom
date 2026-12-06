@@ -21,3 +21,7 @@ __pycache__/
 host/.env
 relay/.dev.vars
 relay/.wrangler/
+
+# Screen relay (screen-relay/): local secrets and wrangler state
+screen-relay/.dev.vars
+screen-relay/.wrangler/

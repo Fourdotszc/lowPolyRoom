@@ -1,0 +1,13 @@
+{
+  "name": "whale-room-screen-relay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node test/relay.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  }
+}
