@@ -6,7 +6,7 @@ compatibility_date = "2026-11-01"
 
 [vars]
 SFU_API = "https://rtc.live.cloudflare.com/v1"
-SFU_APP_ID = ""            # the Realtime SFU app's id (dashboard -> Realtime -> SFU); its token is a secret, see README.md
+SFU_APP_ID = "3c6a662ff6b403408432b61afd6b4cc8"            # the Realtime SFU app's id (dashboard -> Realtime -> SFU); its token is a secret, see README.md
 # Limits, so the account stays inside the SFU's free 1,000 GB a month (src/worker.js explains them)
 MAX_VIEWERS = "30"         # at most this many watching at once
 MONTHLY_GB = "800"         # the budget for what goes out to viewers in any 31 days, rolling (the rest of the 1,000 GB is margin)
