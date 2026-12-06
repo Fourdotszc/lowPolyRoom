@@ -5,7 +5,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 
-import { B, ROOM, VIEWS, OUTSIDE, LIGHTS, WATT_TO_CD, SWITCHES, FOG_COLOR, FOG_DENSITY, BACKGROUND, DOF, AO, BLOOM, SCENES, TOON } from './config.js';
+import { B, ROOM, VIEWS, OUTSIDE, LIGHTS, WATT_TO_CD, SWITCHES, FOG_COLOR, FOG_DENSITY, BACKGROUND, DOF, AO, BLOOM, SCENES, TOON, SCREEN_FEED } from './config.js';
 import { createRain } from './effects/rain.js';
 import { animateWhale } from './effects/whale.js';
 import { animateFish } from './effects/fish.js';
@@ -20,6 +20,7 @@ import { CrtPass, CRT, lens } from './effects/crt.js';
 import { CodecPass } from './effects/codec.js';
 import { createFish } from './fish/fish.js';
 import { mergeStatic } from './effects/merge.js';
+import { createScreenFeed } from './effects/screenFeed.js';
 
 // ------------------------------------------------------------------------------------------
 // renderer, scene, camera
@@ -89,6 +90,7 @@ const updaters = [];
 let her = null;                                    // the character's api (fish.js), once she has loaded
 const lights = [];
 const lamps = [];
+let screenFeed = null;                     // her monitor's live stream, if one is set (effects/screenFeed.js)
 let outside = [];
 let walls = {};
 let rain = null;
@@ -670,6 +672,37 @@ Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base
   setupMeshes(world);
   const materials = indexMaterials(world);
   tuneMaterials(materials);
+  const screenUrl = new URLSearchParams(location.search).get('screen') ?? SCREEN_FEED.url;
+  if (screenUrl && screenUrl !== 'off') {
+    // the phone on the desk shares the monitor's wallpaper material: it gets its own copy and keeps the wallpaper
+    const screenMat = materials.get('Monitor_Screen');
+    let phoneMat = null;
+    const corners = [];
+    world.traverse((o) => {
+      if (!o.isMesh || o.material !== screenMat) return;
+      if (!topOf(o, world).name.startsWith('Monitor')) { o.material = phoneMat ??= screenMat.clone(); return; }
+      // streamed only while the screen is in the picture: the corners of its own (turned) box, measured once
+      o.geometry.computeBoundingBox();
+      const { min, max } = o.geometry.boundingBox;
+      for (let i = 0; i < 8; i++) {
+        corners.push(new THREE.Vector3(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z).applyMatrix4(o.matrixWorld));
+      }
+    });
+    const p = new THREE.Vector3();
+    const IN = 0.9;             // the picture's outer 5% are lost to the lens's curve and vignette (from the webcam, its edge is at -0.95)
+    const visible = () => {     // its outline on screen reaches into the picture (in front of the camera)
+      camera.updateMatrixWorld();     // placed by aimCamera, but its matrices are only updated when a frame is drawn
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const c of corners) {
+        p.copy(c).applyMatrix4(camera.matrixWorldInverse);
+        if (p.z > -camera.near) continue;
+        p.applyMatrix4(camera.projectionMatrix);
+        x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y);
+      }
+      return x1 > -IN && x0 < IN && y1 > -IN && y0 < IN;
+    };
+    screenFeed = createScreenFeed({ material: screenMat, url: screenUrl, retry: SCREEN_FEED.retry, visible });
+  }
 
   const byName = (n) => world.getObjectByName(n);
   outside = OUTSIDE.map(byName).filter(Boolean);
@@ -731,7 +764,7 @@ Promise.all([gltfPromise, loadTexture(`${base}sky_day.jpg`), loadTexture(`${base
 
   renderer.shadowMap.needsUpdate = true;
   document.getElementById('loading').classList.add('hidden');
-  window.__room = { scene, camera, rig, renderer, composer, dof, crt, codec, zoom, lights, state, setView, setScene, atmosphere, toon, gradePass, gradePanel, setPixelRatio };   // handy in the dev console
+  window.__room = { scene, camera, rig, renderer, composer, dof, crt, codec, zoom, lights, state, setView, setScene, atmosphere, toon, gradePass, gradePanel, setPixelRatio, screenFeed };   // handy in the dev console
 }).catch((err) => {
   document.querySelector('#loading > div').textContent = '加载失败：' + (err.message || err);
   console.error(err);

@@ -16,3 +16,7 @@ __pycache__/
 
 # Local MiniMax H3 test generations (scripts/fish_h3.py)
 /renders/fish_h3/
+
+# Screen relay (relay/): local secrets and wrangler state
+relay/.dev.vars
+relay/.wrangler/

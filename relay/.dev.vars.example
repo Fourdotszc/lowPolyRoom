@@ -1,0 +1,4 @@
+# copy to .dev.vars for `npm run dev` (never commit .dev.vars)
+SFU_APP_ID=your-app-id
+SFU_APP_TOKEN=your-app-token
+WHIP_TOKEN=a-long-random-string-only-obs-knows
