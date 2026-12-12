@@ -7,6 +7,7 @@ import { wrapLighting, castShadows, keyLight } from './lighting.js';
 import { createMachine, POSES, airFrames } from './machine.js';
 import { SPOTS, SEAT_SPOTS, CAT, LINES } from './shared.js';
 import { relayUrl, connectLive } from './live.js';
+import { createSound } from './sound.js';
 import { CONTACT } from '../effects/toon.js';
 import { lens } from '../effects/crt.js';
 
@@ -608,6 +609,9 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
   // seq: the host numbers every change of hers (it only grows). A snap newer than the last change this page played
   // means it missed some (it joined in between): it takes the snap. -1: not in step yet, nothing is played.
   const live = { on: false, seq: -1, viewers: 0, last: null, send: () => false };
+  // her voice (sound.js): a line of the host's can come with a score (`voice`), which every page sings the same.
+  // Off until the viewer turns the sound on.
+  const sound = createSound(document.querySelector('#ui [data-fish="sound"]'));
   const badge = document.getElementById('live');
   function showLive() {
     if (!badge) return;
@@ -633,7 +637,10 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
     // in the background) and she is told to do something else before she got there, it goes anyway
     if (c.do !== 'say' && c.do !== 'food') for (const f of [...food.items]) if (f.claimed) food.take(f);
     switch (c.do) {
-      case 'say': say(String(c.text ?? '').slice(0, 80), Math.min(Math.max(+c.seconds || 3.5, 1), 10)); break;
+      case 'say':
+        say(String(c.text ?? '').slice(0, 80), Math.min(Math.max(+c.seconds || 3.5, 1), 10));
+        if (c.voice) sound.play(c.voice);
+        break;
       case 'food': food.throwAt(c.x, c.z, { id: c.id }); break;
       case 'eat': { const f = food.byId(c.id); if (f) { f.claimed = true; machine.seekFood(f); } break; }
       default: machine.act(c);
@@ -982,6 +989,8 @@ float fishArmDepth( bool arm ) {      // the depth of this pixel: as drawn, or p
     arm: ARM,
     /** where she stands to pet it (mirrored or not), and whether she can stand there */
     petSpot: (mirror = false) => { if (!cat) return null; const p = petSpot(mirror); return { at: p, free: nav.free(...p) }; },
+    /** her voice (sound.js): sound.on, sound.turnOn() (from a click), sound.play(score) */
+    sound,
     /** live: whether the host decides for her (and how many are watching) */
     get live() { return { on: live.on, seq: live.seq, viewers: live.viewers, relay: url || null }; },
     get state() {

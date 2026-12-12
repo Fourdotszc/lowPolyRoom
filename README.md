@@ -20,6 +20,7 @@ A cozy purple, whale-themed bedroom you can look around in the browser. The room
 - **PBR and toon rendering**, one button apart: the toon look mixes two-tone lighting, ink outlines and flatter textures into the PBR materials
 - **A living window**: rain, fog, and a whale swimming across the sky
 - **Small details**: fish in the aquarium, flickering candle, lamps you can click on and off
+- **She calls**: turn on the sound button to hear her calls (about 7 MB is downloaded the first time)
 - At dusk, a low sun rakes through the window and the window bars, chair and plants throw long shadows
 
 ## Run the viewer (Node.js only)
@@ -100,3 +101,4 @@ docs/        Screenshots used in this README
 
 - Code (`scripts/`, `web/src/`, ...): [MIT](LICENSE)
 - Textures, model, reference images, renders, screenshots: [CC BY 4.0](LICENSE-ASSETS.md) — please credit and link to this repository
+- Her voice (the voice model in `web/public/voice/` and `web/src/voice/engine/`) comes from [Deepseek-Chan Synth](https://github.com/Fourdotszc/Deepseek-Chan_Synth): the engine code is MIT; the model weights and the sound they make are for **non-commercial use only** and are not covered by the CC BY 4.0 above. See that repository's README
